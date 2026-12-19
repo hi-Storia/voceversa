@@ -46,9 +46,11 @@ async function settle(page) {
 /** Selezione con il mouse, dal primo carattere di «from» all'ultimo di «to». */
 async function dragSelect(page, from, to) {
   await settle(page);
+  // Il clic chiude la selezione precedente e può far scorrere il foglio.
+  const before = await charRect(page, from, 0);
+  await page.mouse.click(before.left + 1, before.y);
+  await settle(page);
   const a = await charRect(page, from, 0), b = await charRect(page, to, -1);
-  // Prima un clic: premere su un testo già selezionato lo trascinerebbe altrove.
-  await page.mouse.click(a.left + 1, a.y);
   await page.mouse.move(a.left + 1, a.y);
   await page.mouse.down();
   await page.mouse.move((a.left + b.right) / 2, (a.y + b.y) / 2, { steps: 4 });
@@ -182,6 +184,7 @@ test('confini: scrivere all\'inizio, alla fine e nelle parti libere, andare a ca
   await setContent(page, '<p>Alfa beta gamma. Delta epsilon.</p><p>Zeta eta.</p>');
   await openScore(page);
   await dragSelect(page, 'Delta', 'epsilon.');
+  await expect(page.locator('#hsStartTarget')).toContainText('«Delta epsilon.»');
   await page.locator('#hsMarkBtn').click();
   expect(await texts(page)).toEqual(['Delta epsilon.']);
   const [id] = (await brani(page)).map(b => b.id);

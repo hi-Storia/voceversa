@@ -46,7 +46,19 @@ async function controlledMic(page) {
         // Rampa che si ripete ogni 1000 campioni: ogni campione dice la sua posizione.
         const P = 1000, buf = ctx.createBuffer(1, P, ctx.sampleRate), d = buf.getChannelData(0);
         for (let k = 0; k < P; k++) d[k] = 0.9 * ((k + 0.5) / P - 0.5);
-        const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true; src.connect(dest); src.start();
+        // A 44,1 kHz il ponte sintetico Destination → MediaStreamSource può
+        // intercalare 441 zeri già prima del registratore. Per la sola rampa
+        // alimentiamo direttamente i nodi di presa e misura. Il glissando
+        // continua a coprire il flusso MediaStream completo.
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const original = ctx.createMediaStreamSource.bind(ctx);
+        ctx.createMediaStreamSource = stream => {
+          if (stream !== dest.stream) return original(stream);
+          return src.connect(ctx.createGain());
+        };
+        src.start();
       } else {
         osc.connect(g).connect(dest);
         osc.start(t0);
@@ -399,11 +411,10 @@ test('consecutiva al campione: una rampa numerata attraversa quattro take senza 
     }
     // Dentro le take e attraverso i confini: ogni campione segue il precedente di uno.
     const bad = { dentro: 0, confini: [], silenzio: 0 }, joins = [];
-    let prev = null, started = false;
+    let prev = null;
     seqs.forEach((k, ti) => {
       for (let i = 0; i < k.length; i++) {
-        if (k[i] < 0) { if (started) bad.silenzio++; continue; }
-        started = true;
+        if (k[i] < 0) { bad.silenzio++; continue; }
         if (prev != null) {
           const step = (k[i] - prev + P) % P;
           if (i === 0) { joins.push(step); if (step !== 1) bad.confini.push([ti, step]); } else if (step !== 1) bad.dentro++;

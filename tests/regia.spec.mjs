@@ -44,8 +44,11 @@ async function clickBefore(page, text) { await settle(page); const r = await cha
 async function clickAfter(page, text) { await settle(page); const r = await charRect(page, text, -1); await page.mouse.click(r.right - 1, r.y); await page.waitForTimeout(250); }
 async function dragSelect(page, from, to) {
   await settle(page);
+  // Il clic chiude la selezione precedente e può far scorrere il foglio.
+  const before = await charRect(page, from, 0);
+  await page.mouse.click(before.left + 1, before.y);
+  await settle(page);
   const a = await charRect(page, from, 0), b = await charRect(page, to, -1);
-  await page.mouse.click(a.left + 1, a.y);
   await page.mouse.move(a.left + 1, a.y);
   await page.mouse.down();
   await page.mouse.move(b.right - 1, b.y, { steps: 6 });
@@ -416,8 +419,10 @@ test('confini: due brani che si toccano, estensione cambiata, punto fuori dal su
   await openScore(page);
   // A = «Da quassù», B = «, ormai da tantissimo tempo» (si toccano: nessuno spazio fra i due).
   await dragSelect(page, 'Da quassù', 'Da quassù');
+  await expect(page.locator('#hsStartTarget')).toContainText('«Da quassù»');
   await page.locator('#hsMarkMargin').click();
   await dragSelect(page, ', ormai', 'tantissimo tempo');
+  await expect(page.locator('#hsStartTarget')).toContainText('«, ormai da tantissimo tempo»');
   await page.locator('#hsMarkMargin').click();
   let s = await studioState(page);
   expect(s.brani.map(b => b.text)).toEqual(['Da quassù', ', ormai da tantissimo tempo']);
