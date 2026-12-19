@@ -22,10 +22,8 @@ const readyForNext = page => expect.poll(() => page.evaluate(() => { const r = w
 const F0 = 220, K = 120; // Hz, Hz al secondo
 
 /**
- * getUserMedia restituisce il glissando, generato nello stesso contesto audio
- * dell'app: fra due contesti diversi il ponte del flusso inserisce a volte
- * 10 ms di zeri all'avvio, che non dipendono dall'app e falserebbero la
- * misura. __deny simula il permesso negato.
+ * Il glissando passa dal MediaStream sintetico. Anche nello stesso contesto
+ * Chromium può inserire 10 ms di zeri all'avvio del ponte. __deny simula il permesso negato.
  */
 async function controlledMic(page) {
   await page.addInitScript(({ F0, K }) => {
@@ -38,7 +36,9 @@ async function controlledMic(page) {
       await ctx.resume();
       const osc = ctx.createOscillator(), g = ctx.createGain();
       g.gain.value = 0.5;
-      const t0 = ctx.currentTime + 0.02;
+      // Lasciamo avviare il ponte prima del segnale di misura. A 20 ms il primo
+      // vuoto può interrompere il tono (441 zeri a 44,1 kHz, 446 dopo decodifica).
+      const t0 = ctx.currentTime + 0.08;
       osc.frequency.setValueAtTime(F0, t0);
       osc.frequency.linearRampToValueAtTime(F0 + K * 120, t0 + 120);
       const dest = ctx.createMediaStreamDestination();

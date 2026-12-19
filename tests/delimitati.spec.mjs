@@ -183,6 +183,10 @@ test('confini: scrivere all\'inizio, alla fine e nelle parti libere, andare a ca
   await newDoc(page);
   await setContent(page, '<p>Alfa beta gamma. Delta epsilon.</p><p>Zeta eta.</p>');
   await openScore(page);
+  // Mostra il margine superiore: sul bordo Chromium Linux scorre durante il trascinamento.
+  await editor(page).hover();
+  await page.mouse.wheel(0, -page.viewportSize().height);
+  await expect.poll(() => page.locator('#paperScroll').evaluate(el => el.scrollTop)).toBe(0);
   await dragSelect(page, 'Delta', 'epsilon.');
   await expect(page.locator('#hsStartTarget')).toContainText('«Delta epsilon.»');
   await page.locator('#hsMarkBtn').click();

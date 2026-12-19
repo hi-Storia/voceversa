@@ -417,6 +417,10 @@ test('confini: due brani che si toccano, estensione cambiata, punto fuori dal su
   await newDoc(page);
   await setContent(page, `<p>${AUDIOGUIDA}</p>`);
   await openScore(page);
+  // Mostra il margine superiore: sul bordo Chromium Linux scorre durante il trascinamento.
+  await editor(page).hover();
+  await page.mouse.wheel(0, -page.viewportSize().height);
+  await expect.poll(() => page.locator('#paperScroll').evaluate(el => el.scrollTop)).toBe(0);
   // A = «Da quassù», B = «, ormai da tantissimo tempo» (si toccano: nessuno spazio fra i due).
   await dragSelect(page, 'Da quassù', 'Da quassù');
   await expect(page.locator('#hsStartTarget')).toContainText('«Da quassù»');
