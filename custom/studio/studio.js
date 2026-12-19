@@ -1,0 +1,728 @@
+import { uiText } from './i18n.js';
+// Hi-Storia Studio — guscio: ambienti, pannello Partitura, progetto, esempi.
+//
+// Usa solo l'adattatore window.HSW.core e gli eventi hsw:* esposti da
+// custom/hi-storia.js: nessun accesso diretto alle classi di Typewriter.
+// Moduli: shared (stato e dati) · score (partitura) · record (registrazione)
+// · montage (montaggio) · library (biblioteca) · mp3 (esportazione MP3).
+
+import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackInput, trackReset, attachAnchors, migrateLegacy, dropMirror } from './shared.js';
+import { renderScore, drawMargin, clearMargin, redrawMargin, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey } from './score.js';
+import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, setAsideTab } from './notes.js';
+import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript } from './record.js';
+import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
+import { openExportDialog, openCredits } from './export.js';
+import { loadUserSamples, closeLibrary, ask } from './library.js';
+import { exportProject, readProject, exportCollection, inspectArchive, EXTENSION } from './archive.js';
+
+Object.assign(hooks, { renderNotes, drawNotes, followNotes, updateStatusInfo, refresh, setView, renderScore, drawMargin, sampleById, allSamples, createDemo, openScore, exportProjectFile, printScore, openCredits, onSamplesChanged });
+/** Titoli o informazioni dei materiali cambiati: si ridisegna la vista (i riferimenti non cambiano). */
+function onSamplesChanged() {
+  if (S.view === 'montaggio') renderMix();
+  else if (S.view === 'scrittura' && document.body.classList.contains('hs-score-panel')) { renderScore(); drawMargin(); }
+}
+
+// ------------------------------------------------------------------ dati
+async function loadCatalog() {
+  try {
+    const res = await fetch(new URL('./samples/catalog.json', import.meta.url));
+    S.catalog = await res.json();
+  } catch (e) {
+    S.catalog = { samples: [] };
+    console.warn('[Studio] catalogo non disponibile', e);
+  }
+}
+
+/** Libera microfono, ascolti e anteprime (cambio di documento o di ambiente). */
+async function releaseAudio({ keepRecording = false } = {}) {
+  // La registrazione viene chiusa subito e salvata in background nel suo progetto.
+  if (S.recorder && !keepRecording) stopRecording().catch(e => core.notify('error', uiText('Registrazione non salvata: ') + e.message));
+  stopMonitor();
+  stopTakeAudio();
+  stopPlayback();
+  stopPreview();
+  closeLibrary();
+}
+
+async function loadDocProject() {
+  // Mentre Studio stesso crea un documento (archivio, esempio) il progetto
+  // viene scritto prima di caricarlo: un caricamento anticipato troverebbe
+  // un progetto vuoto e potrebbe salvarlo sopra quello vero.
+  if (S.adopting) return;
+  const token = ++S.loadToken;
+  const docId = core.docs.currentId;
+  await releaseAudio();
+  // Lasciando un documento: l'audio delle registrazioni eliminate (finora
+  // recuperabile con «Annulla») viene cancellato davvero.
+  for (const a of S.pendingAudioDelete.splice(0)) store.deleteAudio(a).then(() => A.forgetBuffer('audio:' + a)).catch(() => {});
+  S.ops = { undo: [], redo: [] }; S.ghosts = {}; S.splitting = null; S.scoreFocus = null; S.caretBrano = null; S.followed = null; S.formGuard = null; S.editingBase = null; S.editingNote = null; S.noteFocus = null;
+  S.track = { docId: null, base: '', hint: null, snaps: new Map() };
+  let p = null;
+  try { p = await store.getProject(docId); } catch (e) { console.warn('[Studio]', e); }
+  // Un altro cambio di documento è arrivato nel frattempo: questa risposta è vecchia.
+  if (token !== S.loadToken || core.docs.currentId !== docId) return;
+  S.docId = docId;
+  // Scrittura, Registrazione e Montaggio sono sempre disponibili. Un documento
+  // senza dati di Studio riceve un progetto vuoto, solo in memoria: viene
+  // salvato quando contiene qualcosa (vedi saveProject). I progetti chiusi
+  // con le versioni precedenti («enabled: false») tornano con tutti i dati.
+  // Un documento delle versioni precedenti ha i marcatori d'inizio nell'HTML
+  // anche senza progetto (es. un file .html esportato): si converte lo stesso.
+  const legacy = p ? M.isLegacyProject(p) : !!(core.editorEl && core.editorEl.querySelector('[' + M.MARK + ']'));
+  S.project = p ? M.upgradeProject(p) : { ...M.emptyProject(docId), _virtual: true };
+  if (legacy) {
+    const r = migrateLegacy(S.project);
+    if (r.brani || r.orphans.length) persist();
+  } else {
+    const r = attachAnchors(S.project);
+    if (r.relocated.length || r.lost.length || r.lostCues.length || r.lostNotes.length) persist();
+    if (r.lostNotes.length) core.notify('warning', uiText`${r.lostNotes.length === 1 ? uiText('Il testo di un appunto non è stato ritrovato') : uiText`Il testo di ${r.lostNotes.length} appunti non è stato ritrovato`} con certezza (documento modificato altrove): ${r.lostNotes.length === 1 ? uiText('l’appunto è conservato') : uiText('gli appunti sono conservati')}, da riposizionare nella scheda Appunti.`);
+    if (r.lostCues.length) core.notify('warning', uiText`${r.lostCues.length === 1 ? uiText('Un’indicazione non è stata ritrovata') : r.lostCues.length + uiText(' indicazioni non sono state ritrovate')} con certezza nel testo (modificato altrove): restano nel loro brano, da riposizionare.`);
+    // Formato 3 → 4: nessuna conversione dei dati (i campi nuovi sono facoltativi).
+    if ((+S.project.format || 1) < M.FORMAT_VERSION) { S.project.format = M.FORMAT_VERSION; if (p) persist(); }
+    if (r.lost.length) core.notify('warning', uiText`${r.lost.length === 1 ? uiText('Un brano non è stato ritrovato') : r.lost.length + uiText(' brani non sono stati ritrovati')} con certezza nel testo (modificato altrove): materiali conservati, ricollegali dalla Partitura.`);
+  }
+  trackReset();
+  S.selected = null;
+  S.editingCue = null;
+  S.timeline = null;
+  S.seek = 0;
+  S.lastStatus = null;
+  S.montage.fitted = false;
+  S.montage.status = null;
+  resetMontageHistory();
+  resolve();
+  // Identificativi senza intervallo né materiali (nulla da recuperare): si
+  // tolgono all'apertura. I brani non ritrovati (lost) restano, da ricollegare.
+  const empty = S.resolved.orphans.filter(id => M.materialsOf(S.project, id).total === 0 && !(S.project.brani[id] || {}).lost);
+  if (empty.length) { for (const id of empty) delete S.project.brani[id]; resolve(); persist(); }
+  S.knownOrphans = new Set(orphansWithMaterials().map(o => o.id));
+  applyScorePanel();
+  refresh();
+}
+
+async function setView(v) {
+  if (!S.project) return;
+  if (S.recorder) { core.notify('warning', uiText('Interrompi prima la registrazione')); return; }
+  // Una modifica non salvata della Partitura: prima si decide (salvare o scartare).
+  if (v !== S.view && hasDrafts()) { const name = { registrazione: uiText('Registrazione'), montaggio: uiText('Montaggio'), scrittura: uiText('Scrittura') }[v]; return guardDrafts(() => setView(v), uiText`passare a ${name}`); }
+  await releaseAudio();
+  if (v !== 'scrittura') S.splitting = null; // la scelta del punto di divisione si fa sul foglio
+  S.view = v;
+  document.body.dataset.hsStudioView = v;
+  if (v !== 'scrittura') resolve();
+  if (v === 'montaggio') compose();
+  refresh();
+  const target = v === 'registrazione' ? $('#hsRecord') : v === 'montaggio' ? $('#hsMix') : null;
+  if (target) target.focus({ preventScroll: true });
+}
+
+/** Dagli ambienti ancora vuoti: in Scrittura, con il pannello aperto sulla Partitura. */
+async function openScore() {
+  await setView('scrittura');
+  if (S.view !== 'scrittura') return; // passaggio rimandato (registrazione in corso, bozza da decidere)
+  setAsideTab('partitura');
+  setScorePanel(true);
+}
+
+// ------------------------------------------------------------------ struttura
+function buildShell() {
+  const nav = h('nav', { class: 'hs-nav', id: 'hsNav', 'aria-label': uiText('Ambienti di lavoro') });
+  ['scrittura', 'registrazione', 'montaggio'].forEach((v, i) => {
+    const label = [uiText('Scrittura'), uiText('Registrazione'), uiText('Montaggio')][i];
+    nav.append(h('button', { type: 'button', 'data-view': v, title: uiText`${label} (Alt+${i + 1})`, html: sicon(['write', 'mic', 'mix'][i]) + `<span>${label}</span>`, onclick: () => setView(v) }));
+  });
+  ($('#hswNavSlot') || $('.top-bar-left')).append(nav);
+  const info = h('span', { id: 'hsStatusInfo', role: 'status' });
+  $('.status-left').prepend(info);
+
+  // Pannello laterale di Scrittura: due schede, Partitura e Appunti (vedi notes.js).
+  const main = $('.main-content');
+  main.append(h('aside', { class: 'hs-aside', id: 'hsAside', 'data-tool': 'partitura', 'aria-label': uiText('Partitura') },
+    asideTabs(),
+    h('button', { class: 'hs-mini hs-aside-close', id: 'hsScoreClose', type: 'button', title: uiText('Chiudi il pannello'), 'aria-label': uiText('Chiudi il pannello'), html: HSW.icon('prev'), onclick: () => setScorePanel(false) }),
+    h('div', { class: 'hs-score', id: 'hsScore', role: 'tabpanel', 'aria-labelledby': 'hsTabPartitura' }),
+    h('div', { class: 'hs-score hs-notes-panel', id: 'hsNotes', role: 'tabpanel', 'aria-labelledby': 'hsTabAppunti', hidden: true })));
+  main.append(h('section', { class: 'hs-view hs-record', id: 'hsRecord', tabindex: '-1', 'aria-label': uiText('Registrazione') }));
+  main.append(h('section', { class: 'hs-view hs-mix', id: 'hsMix', tabindex: '-1', 'aria-label': uiText('Montaggio') }));
+  document.body.dataset.hsStudioView = 'scrittura';
+    document.body.classList.add('hs-studio-on');
+  const scoreBtn = h('button', { class: 'fmt-btn hs-score-btn', id: 'hsScoreBtn', type: 'button', 'aria-controls': 'hsAside', 'aria-pressed': 'false', title: uiText('Partitura: brani, indicazioni di regia e suoni'), html: sicon('studio') + uiText('<span>Partitura</span>') });
+  scoreBtn.addEventListener('mousedown', e => e.preventDefault());
+  scoreBtn.addEventListener('click', () => setScorePanel(!document.body.classList.contains('hs-score-panel')));
+  ($('#hswViewTools') || $('#formatToolbar')).append(scoreBtn);
+
+  const imp = h('input', { type: 'file', id: 'hsImportAudio', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.opus,.webm,.m4a,.aac,.flac', hidden: true });
+  imp.addEventListener('change', () => { const f = imp.files[0]; imp.value = ''; if (f) importTakeFile(f); });
+  document.body.append(imp);
+}
+
+// ------------------------------------------------------------------ pannello Partitura
+// Aprirlo non cambia modalità: è uno strumento di Scrittura. Lo stato è per
+// documento e resta in questo browser. Se non è mai stato scelto, il
+// pannello è aperto solo per i documenti che hanno già brani o indicazioni.
+const PANEL_KEY = 'hs-score-panel';
+const panelPrefs = () => { try { return JSON.parse(localStorage.getItem(PANEL_KEY) || '{}'); } catch (e) { return {}; } };
+function applyScorePanel() {
+  const pref = panelPrefs()[S.docId];
+  const open = pref != null ? !!pref : !!(S.project && (S.project.cues.length || S.resolved.brani.length || (S.project.notes || []).length));
+  showScorePanel(open);
+}
+function showScorePanel(open) {
+  document.body.classList.toggle('hs-score-panel', open);
+  const b = $('#hsScoreBtn');
+  if (b) { b.setAttribute('aria-pressed', String(open)); b.classList.toggle('active', open); b.title = open ? uiText('Chiudi il pannello') : uiText('Pannello di Scrittura: Partitura (brani, regia, suoni) e Appunti'); }
+  if (!open) clearMargin();
+}
+function setScorePanel(open, { remember = true } = {}) {
+  if (remember) {
+    const p = panelPrefs(); p[S.docId] = open;
+    try { localStorage.setItem(PANEL_KEY, JSON.stringify(p)); } catch (e) { /* preferenza non essenziale */ }
+  }
+  showScorePanel(open);
+  if (open) { resolve(); renderScore(); drawMargin(); const f = $('#hsScore'); if (f) f.scrollTop = 0; }
+  else if (!open && $('#hsScoreBtn') && $('#hsAside').contains(document.activeElement)) $('#hsScoreBtn').focus();
+}
+HSW.setScorePanel = open => setScorePanel(open);
+
+/** Barra di stato: in Registrazione e Montaggio informazioni pertinenti invece di righe e parole. */
+function updateStatusInfo() {
+  const el = $('#hsStatusInfo');
+  if (!el || !S.project) return;
+  const brani = S.resolved.brani;
+  if (S.view === 'registrazione') {
+    const done = brani.filter(b => M.selectedTake(S.project, b.id)).length;
+    el.textContent = uiText`${done} brani registrati su ${brani.length} · ${S.project.takes.length} take`;
+  } else if (S.view === 'montaggio' && S.timeline) {
+    const edited = S.timeline.clips.filter(c => c.edited && !c.free).length;
+    el.textContent = uiText`Durata ${fmtTime(S.timeline.duration)} · ${S.timeline.clips.filter(c => c.source).length} clip${edited ? uiText` · ${edited} modificate a mano` : ''}`;
+  } else el.textContent = '';
+}
+
+function refresh() {
+  const on = !!S.project;
+  if (!on) S.view = 'scrittura';
+  document.body.dataset.hsStudioView = S.view;
+  for (const b of document.querySelectorAll('#hsNav button')) {
+    const cur = b.dataset.view === S.view;
+    b.classList.toggle('active', cur);
+    if (cur) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  if (!on) { clearMargin(); return; }
+  // Ogni ridisegno parte dallo stato attuale del testo e del progetto
+  // (un'operazione del pannello non deve mostrare risultati vecchi).
+  if (S.view === 'scrittura') resolve();
+  noticeNewOrphans();
+  if (S.view === 'scrittura' && document.body.classList.contains('hs-score-panel')) { renderScore(); drawMargin(); }
+  if (S.view === 'registrazione') renderRecord();
+  if (S.view === 'montaggio') { if (!S.montage.fitted) { S.montage.fitted = true; renderMix(); zoomFit(); } else renderMix(); }
+  updateStatusInfo();
+}
+
+// ------------------------------------------------------------------ progetto portabile
+// Due file, stessa estensione .vove: il progetto di un documento e la raccolta
+// di più progetti (per esempio i lavori di un laboratorio). Vedi archive.js.
+
+/** Progetto di un documento qualsiasi di questo browser: quello aperto, o quello salvato. */
+async function projectOf(docId) {
+  if (docId === S.docId && S.project) { resolve(); await flushSaves(); return S.project; }
+  const p = await store.getProject(docId);
+  return p ? M.upgradeProject(p) : M.emptyProject(docId);
+}
+/** Esporta il progetto di un documento in un Blob .vove (non scarica). */
+async function projectBlob(doc) {
+  const project = await projectOf(doc.id);
+  const extra = Object.entries(project.extraSamples || {}).map(([id, s]) => ({ ...s, id }));
+  const seen = new Set();
+  const samples = [...S.catalog.samples, ...S.userSamples, ...extra].filter(x => !seen.has(x.id) && seen.add(x.id));
+  return exportProject({
+    doc, project, getAudio: store.getAudio, catalog: { samples }, appVersion: HSW.version,
+    fetchSample: async x => new Blob([await fetchBytes('sample:' + x.id)], { type: x.mime || 'audio/wav' })
+  });
+}
+async function exportProjectFile() {
+  try {
+    const doc = core.docs.current;
+    const blob = await projectBlob(doc);
+    download(blob, `${core.slugify(doc.title)}${EXTENSION}`);
+    core.notify('success', uiText`Progetto salvato in un file ${EXTENSION}`);
+  } catch (e) {
+    core.notify('error', uiText('Progetto NON esportato: ') + e.message);
+  }
+}
+
+const today = () => new Date().toLocaleDateString(uiText('it-IT'), { day: 'numeric', month: 'long', year: 'numeric' });
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/** Riga di un elenco con casella: titolo e dettaglio. */
+function pickRow(name, value, title, detail, checked = true) {
+  return h('label', { class: 'hs-pick-row' },
+    h('input', { type: 'checkbox', name, value, checked }),
+    h('span', { class: 'hs-pick-text' }, h('strong', {}, title), detail ? h('span', { class: 'hs-hint' }, detail) : null));
+}
+/** Caselle con «Tutti / nessuno». */
+function pickList(name, rows) {
+  const list = h('div', { class: 'hs-pick-list', role: 'group' }, ...rows);
+  const all = on => { for (const c of list.querySelectorAll('input[type=checkbox]')) c.checked = on; };
+  return h('div', { class: 'hs-pick' },
+    h('p', { class: 'hs-pick-tools' }, h('button', { type: 'button', class: 'hsw-linklike', onclick: () => all(true) }, uiText('Tutti')), ' · ',
+      h('button', { type: 'button', class: 'hsw-linklike', onclick: () => all(false) }, uiText('nessuno'))), list);
+}
+const picked = (root, name) => [...root.querySelectorAll(`input[name="${name}"]:checked`)].map(c => c.value);
+
+/**
+ * Raccolta: i progetti dei documenti scelti (all'inizio tutti), in un solo file.
+ * Se un progetto non si può esportare completo, la raccolta non viene creata.
+ */
+async function exportCollectionFile() {
+  if (hasDrafts()) { guardDrafts(() => exportCollectionFile(), uiText('esportare una raccolta')); return; }
+  const docs = core.docs.docs.slice();
+  if (!docs.length) { core.notify('info', uiText('Non ci sono documenti in questo browser.')); return; }
+  const projects = new Map((await store.listProjects()).map(p => [p.docId, p]));
+  const rows = docs.map(d => {
+    const p = d.id === S.docId ? S.project : projects.get(d.id);
+    const brani = p ? Object.keys(p.brani || {}).length : 0, takes = p ? (p.takes || []).length : 0;
+    return pickRow('hsCollDoc', d.id, d.title || uiText('Senza titolo'), brani ? `${plural(brani, uiText('brano'), uiText('brani'))} · ${plural(takes, 'take', 'take')}` : uiText('solo testo'));
+  });
+  const name = h('input', { type: 'text', id: 'hsCollTitle', class: 'hs-input', value: uiText`Raccolta del ${today()}`, 'aria-label': uiText('Titolo della raccolta') });
+  const body = [
+    h('p', {}, uiText('Un solo file con i progetti completi dei documenti scelti: testo, partitura, registrazioni, suoni e montaggio. Si riapre con «Apri», anche su un altro computer, scegliendo quali progetti aggiungere.')),
+    h('label', { class: 'hs-pick-title' }, h('span', {}, uiText('Titolo')), name),
+    pickList('hsCollDoc', rows)
+  ];
+  const root = h('div', {}, ...body);
+  if (!await ask({ title: uiText('Esporta una raccolta'), text: [root], ok: uiText('Esporta la raccolta') })) return;
+  const ids = picked(root, 'hsCollDoc');
+  if (!ids.length) { core.notify('warning', uiText('Nessun documento scelto: la raccolta non è stata creata.')); return; }
+  const title = name.value.trim() || uiText`Raccolta del ${today()}`;
+  const items = [];
+  for (const [i, id] of ids.entries()) {
+    const doc = docs.find(d => d.id === id);
+    core.notify('info', uiText`Preparo la raccolta: ${i + 1} di ${ids.length}, «${doc.title}»…`);
+    try { items.push({ title: doc.title, blob: await projectBlob(doc) }); } catch (e) {
+      core.notify('error', uiText`Raccolta NON esportata: il progetto «${doc.title}» non si può esportare completo (${e.message}).`);
+      return;
+    }
+  }
+  try {
+    const blob = await exportCollection({ title, items, appVersion: HSW.version });
+    download(blob, `${core.slugify(title)}${EXTENSION}`);
+    core.notify('success', uiText`Raccolta salvata: ${plural(items.length, uiText('progetto'), uiText('progetti'))} in un file ${EXTENSION}`);
+  } catch (e) {
+    core.notify('error', uiText('Raccolta NON esportata: ') + e.message);
+  }
+}
+
+/**
+ * Apre un file .vove (o un .hsproject.zip precedente): un progetto, oppure una
+ * raccolta, di cui si scelgono i progetti da aggiungere.
+ */
+async function openArchive(file) {
+  let info;
+  try { info = await inspectArchive(file); } catch (e) { core.notify('error', uiText`Impossibile aprire il progetto: ${e.message}`); return; }
+  if (info.kind === 'raccolta') { await openCollection(info); return; }
+  let data;
+  try { data = await readProject(file); } catch (e) { core.notify('error', uiText`Impossibile aprire il progetto: ${e.message}`); return; }
+  const r = await adoptProject(data);
+  if (r.error) core.notify('error', uiText`Progetto NON aperto (${r.error}): nessun dato è stato aggiunto.`);
+  else if (r.lost) reportLegacyGaps(data.title, r.lost);
+  else core.notify('success', uiText`Progetto «${data.title}» aperto`);
+}
+
+async function openCollection(info) {
+  if (!info.projects.length) { core.notify('warning', uiText`La raccolta «${info.title}» non contiene progetti.`); return; }
+  const mb = n => n ? ` · ${(n / 1048576).toFixed(n < 1048576 ? 2 : 1)} MB` : '';
+  const root = h('div', {},
+    h('p', {}, uiText`${plural(info.projects.length, uiText('progetto'), uiText('progetti'))}${info.exported ? uiText`, esportata il ${new Date(info.exported).toLocaleDateString(uiText('it-IT'))}` : ''}. Ogni progetto scelto diventa un documento nuovo: nulla di ciò che è già in questo browser viene sostituito.`),
+    pickList('hsCollItem', info.projects.map((p, i) => pickRow('hsCollItem', String(i), p.title, p.file.replace(/^progetti\//, '') + mb(p.size)))));
+  if (!await ask({ title: uiText`Apri la raccolta «${info.title}»`, text: [root], ok: uiText('Aggiungi i progetti scelti') })) return;
+  const chosen = picked(root, 'hsCollItem').map(i => info.projects[+i]);
+  if (!chosen.length) { core.notify('info', uiText('Nessun progetto scelto: nulla è stato aggiunto.')); return; }
+  const done = [], failed = [], gaps = [];
+  for (const [i, p] of chosen.entries()) {
+    core.notify('info', uiText`Apro la raccolta: ${i + 1} di ${chosen.length}, «${p.title}»…`);
+    try {
+      const data = await readProject(await info.read(p));
+      const r = await adoptProject(data);
+      if (r.error) failed.push(`«${p.title}» (${r.error})`);
+      else { done.push(p.title); if (r.lost) gaps.push([data.title, r.lost]); }
+    } catch (e) { failed.push(`«${p.title}» (${e.message})`); }
+  }
+  for (const [t, lost] of gaps) reportLegacyGaps(t, lost);
+  if (failed.length) core.notify('error', uiText`Raccolta «${info.title}»: ${plural(done.length, uiText('progetto aperto'), uiText('progetti aperti'))}; NON aperti: ${failed.join('; ')}. Dei progetti non aperti non è stato aggiunto nulla.`);
+  else core.notify('success', uiText`Raccolta «${info.title}»: ${plural(done.length, uiText('progetto aperto'), uiText('progetti aperti'))}`);
+}
+
+/**
+ * Aggiunge un progetto letto da un archivio. Tutto viene letto e verificato
+ * prima di scrivere; se una scrittura fallisce, quanto già scritto viene
+ * rimosso: nessun documento a metà. Restituisce { lost } oppure { error }.
+ */
+async function adoptProject(data) {
+  let doc = null;
+  const written = [];
+  try {
+    await releaseAudio();
+    S.adopting = true;
+    doc = core.addDocument(data.title, data.html);
+    const project = { ...data.project, docId: doc.id, enabled: true, extraSamples: { ...(data.project.extraSamples || {}) } };
+    const lost = legacyGaps(project, data.missingSamples || []);
+    for (const a of data.audio) { await store.putAudio({ ...a, docId: doc.id }); written.push(a.id); }
+    for (const s of data.samples) {
+      if (S.catalog.samples.some(x => x.id === s.id)) continue;
+      const { blob, ...meta } = s;
+      // Stesso id già in questo browser (ad esempio un suono tuo, o lo stesso progetto aperto due volte):
+      // stesso contenuto → si riusa, senza sovrascrivere né duplicare; contenuto diverso → nuovo id, riferimenti aggiornati.
+      const local = await store.getAudio('smp-' + s.id);
+      let id = s.id;
+      if (local) {
+        const same = s.sha256 && local.blob && (local.sha256 || await sha256Hex(local.blob)) === s.sha256;
+        if (same) { project.extraSamples[id] = { ...meta, origin: meta.origin === 'tuo' ? 'tuo' : meta.origin }; continue; }
+        id = M.uid('x');
+        for (const c of project.cues) if (c.sample === s.id) c.sample = id;
+        for (const f of project.freeClips || []) if (f.source === 'sample:' + s.id) f.source = 'sample:' + id;
+        for (const e of Object.values(project.edits || {})) if (e && e.env && e.env.src === 'sample:' + s.id) e.env = { ...e.env, src: 'sample:' + id };
+      }
+      await store.putAudio({ id: 'smp-' + id, docId: doc.id, blob, mime: s.mime || 'audio/wav', duration: s.duration, name: s.title, kind: 'sample', sha256: s.sha256, created: Date.now() });
+      written.push('smp-' + id);
+      project.extraSamples[id] = { ...meta, id, origin: meta.origin === 'tuo' ? 'tuo' : meta.origin };
+    }
+    await store.putProject(project);
+    S.adopting = false;
+    await loadDocProject();
+    return { lost };
+  } catch (e) {
+    S.adopting = false;
+    for (const id of written) await store.deleteAudio(id).catch(() => {});
+    if (doc) { await store.deleteProject(doc.id).catch(() => {}); core.deleteDocument(doc.id); }
+    return { error: e.message };
+  }
+}
+
+/**
+ * Archivio di allora con suoni importati sovrascritti (vedi readProject): le indicazioni che
+ * li usavano tornano «da reperire» (testo, posizione e proprietà restano); i suoni aggiunti
+ * a mano che li usavano non possono suonare e vengono conservati in project.lostClips (con
+ * le loro modifiche), fuori dalla composizione. Ogni materiale perduto resta descritto in
+ * project.missingMaterials — impronta del file originale, titolo, categoria, durata e le
+ * indicazioni che lo usavano — così si può recuperare reimportando lo stesso file (Montaggio,
+ * scheda Composizione). Nulla di tutto ciò avviene in silenzio: reportLegacyGaps lo elenca.
+ */
+function legacyGaps(project, missing) {
+  if (!missing.length) return null;
+  const ids = new Set(missing.map(m => m.id));
+  const cues = [], clips = [];
+  const materials = new Map(missing.map(m => [m.id, { id: m.id, title: m.title, sha256: m.sha256 || '', duration: m.duration, category: m.category || '', fileName: m.fileName || '', cues: [], since: new Date().toISOString() }]));
+  for (const c of project.cues) if (ids.has(c.sample)) {
+    cues.push({ note: c.note || (c.type === 'ambiente' ? 'ambiente' : 'effetto') });
+    materials.get(c.sample).cues.push(c.id);
+    c.sample = null;
+  }
+  const keep = [];
+  for (const f of project.freeClips || []) {
+    const sid = (f.source || '').replace(/^sample:/, '');
+    if (!ids.has(sid)) { keep.push(f); continue; }
+    clips.push({ ...f, edit: (project.edits || {})[f.id] || null, missingSound: materials.get(sid).title });
+    if (project.edits) delete project.edits[f.id]; // spostata con la clip in lostClips, non persa
+  }
+  project.freeClips = keep;
+  if (clips.length) project.lostClips = [...(project.lostClips || []), ...clips];
+  const known = new Set((project.missingMaterials || []).map(m => m.id));
+  project.missingMaterials = [...(project.missingMaterials || []), ...[...materials.values()].filter(m => !known.has(m.id))];
+  for (const id of ids) delete project.extraSamples[id];
+  return { missing, cues, clips };
+}
+function reportLegacyGaps(title, { missing, cues, clips }) {
+  const li = t => h('li', {}, t);
+  const text = [
+    h('p', {}, uiText`Il progetto è aperto, ma l'archivio è stato esportato da una versione precedente che salvava i suoni importati tutti nello stesso file: ${missing.length === 1 ? uiText('un suono non è') : missing.length + uiText(' suoni non sono')} nell'archivio.`),
+    h('ul', {}, ...missing.map(m => li(`«${m.title}»${m.fileName ? ` (${m.fileName})` : ''}`))),
+    cues.length ? h('p', {}, uiText`${cues.length === 1 ? uiText("Un'indicazione della Partitura è") : cues.length + uiText(' indicazioni della Partitura sono')} di nuovo «da reperire» (testo, posizione e proprietà restano): ${cues.map(c => `«${c.note}»`).join(', ')}.`) : null,
+    clips.length ? h('p', {}, uiText`${clips.length === 1 ? uiText('Un suono aggiunto a mano non può') : clips.length + uiText(' suoni aggiunti a mano non possono')} suonare e ${clips.length === 1 ? uiText('è stato tolto') : uiText('sono stati tolti')} dalla composizione (i dati restano nel progetto): ${clips.map(c => `«${c.label || c.missingSound}» a ${(+c.start || 0).toFixed(1).replace('.', uiText(','))} s`).join(', ')}.`) : null,
+    h('p', {}, uiText('Se hai ancora i file originali puoi recuperarli: Montaggio → scheda Composizione → «Materiali mancanti» → «Recupera il materiale». Clip e indicazioni tornano come erano. Testo, registrazioni e suoni del catalogo sono completi.'))
+  ].filter(Boolean);
+  return ask({ title: uiText`«${title}» aperto con suoni mancanti`, text, ok: uiText('Ho capito'), cancel: null });
+}
+
+async function sha256Hex(blob) {
+  const d = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// ------------------------------------------------------------------ partitura stampabile
+function printScore() {
+  resolve();
+  const doc = core.docs.current;
+  const { brani, free } = S.resolved;
+  const used = new Set();
+  // Brani e testo libero nell'ordine del documento (il testo libero non si legge).
+  const parts = [...brani.map(b => ({ at: b.s, b })), ...free.map(f => ({ at: f.s, f }))].sort((x, y) => x.at - y.at);
+  const body = parts.map(({ b, f }) => {
+    if (f) return `<div class="fuori">${f.text.split('\n').map(p => `<p>${esc(p)}</p>`).join('')}</div>`;
+    const take = M.selectedTake(S.project, b.id);
+    // Stessa grammatica del copione di Registrazione (buildScript).
+    const sc = buildScript(b, { print: true });
+    sc.used.forEach(u => used.add(u));
+    const html = el => (el ? el.outerHTML : '');
+    return uiText`<section><h2><span>${b.letter}</span> Brano ${b.letter} <small>(${b.index + 1} di ${brani.length})${take ? uiText` · voce: ${take.duration.toFixed(1)} s${take.name ? ' · ' + esc(take.name) : ''}` : ''}</small></h2>` +
+      html(sc.general) + html(sc.body) + html(sc.sound) + html(sc.lost) + '</section>';
+  }).join('');
+  const L = [
+    used.has('/') && uiText('<b class="hs-sc-breath">/</b> respiro o pausa breve'),
+    used.has('//') && uiText('<b class="hs-sc-breath">//</b> pausa espressiva'),
+    used.has('enfasi') && uiText('<span class="hs-sc-emph">parola</span> enfasi'),
+    used.has('nota') && uiText('<sup class="hs-sc-ref">1</sup> nota per la lettura (a margine)'),
+    (used.has('fx') || used.has('fx-stop')) && `<span class="hs-sc-fx">${sicon('effetto')}<b>1</b></span>`+uiText(' effetto, descritto nella regia sonora del brano'),
+    used.has('fx-stop') && `<span class="hs-sc-fx">${sicon('effetto')}<b>1</b><i class="hs-sc-stop">//</i></span>`+uiText(' fermati: lascia spazio al suono'),
+    used.has('prep') && uiText('<span class="hs-sc-prep"><sup class="hs-sc-ref hs-sc-pref">a</sup>parte</span> promemoria per la lettura, dagli Appunti (a margine, in verde)')
+  ].filter(Boolean);
+  const html = `<!doctype html><html lang="${HSW.config.lang}"><head><meta charset="utf-8"><title>${uiText('Partitura')} — ${esc(doc.title)}</title><style>
+    body{font:12pt/1.55 Georgia,serif;color:#142F38;margin:18mm}
+    h1{font:800 20pt/1.1 system-ui,sans-serif;letter-spacing:-.02em;color:#1E6078;margin:0 0 4mm}
+    .meta{font:9pt system-ui,sans-serif;color:#48636D;margin-bottom:8mm}
+    section{break-inside:avoid;margin:0 0 7mm;padding-left:12mm;position:relative}
+    h2{font:800 11pt system-ui,sans-serif;color:#1E6078;margin:0 0 2mm}
+    h2 span{position:absolute;left:0;top:-1mm;width:8mm;height:8mm;border-radius:50%;background:#1E6078;color:#fff;display:grid;place-items:center;font-size:10pt}
+    h2 small{font-weight:500;color:#48636D}
+    p{margin:0 0 2mm}
+    .fuori{color:#6B8EA3;font-style:italic;margin:0 0 7mm 12mm}
+    .hs-direction{margin:0 0 2.5mm;padding:1.5mm 3mm;border-left:2pt solid #8B6FC0;background:#F7F3FC;color:#4A3477;font:9.5pt/1.45 system-ui,sans-serif}
+    .hs-direction span{display:block;font-weight:800;font-size:7.5pt;letter-spacing:.08em;text-transform:uppercase}
+    .hs-direction p{margin:0;font-style:italic}
+    .hs-script{padding-right:52mm}
+    .hs-sc-para{display:flow-root}
+    .hs-sc-mnote{float:right;clear:right;width:46mm;margin:0 -52mm 1.5mm 0;padding:1mm 2mm;border-left:1.5pt solid #8B6FC0;background:#F7F3FC;color:#4A3477;font:8.5pt/1.35 system-ui,sans-serif;break-inside:avoid}
+    .hs-sc-mnote-text{font-style:italic}
+    .hs-sc-ref{display:inline-block;min-width:3.6mm;padding:0 .6mm;border-radius:2mm;background:#8B6FC0;color:#fff;font:800 7pt/3.6mm system-ui,sans-serif;text-align:center;vertical-align:super;margin:0 .12em}
+    .hs-sc-mnote .hs-sc-ref{vertical-align:baseline;margin-right:1.5mm}
+    .hs-sc-breath{color:#6A4FA3;font-weight:800;margin:0 .12em}
+    .hs-sc-emph{text-decoration:underline solid #8B6FC0;text-decoration-thickness:.17em;text-underline-offset:.18em}
+    .hs-sc-note{text-decoration:underline dotted #8B6FC0;text-underline-offset:.22em}
+    .hs-sc-fx{vertical-align:super;font:700 8pt system-ui,sans-serif;color:#8A5A08;border:.5pt solid #D99A2B;border-radius:3pt;padding:0 2pt;margin:0 .15em;white-space:nowrap}
+    .hs-sc-fx svg,.hs-sc-amb svg{width:8pt;height:8pt;vertical-align:-1pt}
+    .hs-sc-stop{font-style:normal;color:#6A4FA3;margin-left:1pt}
+    .hs-regia{margin:1mm 0 0;padding:1.5mm 3mm;border-left:2pt solid #D99A2B;background:#FBF6EC;font:9pt/1.45 system-ui,sans-serif}
+    .hs-regia h4{margin:0 0 1mm;font:800 7.5pt system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#8A5A08}
+    .hs-regia ul{list-style:none;margin:0;padding:0}
+    .hs-regia li .hs-sc-fx{vertical-align:baseline}
+    .hs-regia em{color:#48636D}
+    .hs-sc-amb{color:#2E7E98;margin-right:1mm}
+    .hs-script-lost{font:9pt system-ui,sans-serif;color:#9A4A1C}
+    .hs-sc-prep{text-decoration:underline dashed #6F8F7A;text-decoration-thickness:.08em;text-underline-offset:.3em}
+    .hs-sc-ref.hs-sc-pref{background:#FFFFFF;color:#3F5A48;border:.7pt solid #6F8F7A;line-height:3.2mm}
+    .hs-sc-mnote-prep{border-left:1.5pt dashed #6F8F7A;background:#EEF3EF;color:#3F5A48}
+    .hs-sc-mnote-prep .hs-sc-mnote-text{font-style:normal}
+    .hs-sc-prep-kind{font-weight:800;font-size:7pt;letter-spacing:.06em;text-transform:uppercase}
+    .legenda{font:9pt/1.6 system-ui,sans-serif;color:#48636D;margin:0 0 8mm;display:flex;flex-wrap:wrap;gap:1mm 6mm}
+  </style></head><body><h1>${esc(doc.title)}</h1>
+  <p class="meta">${uiText`Partitura per la produzione · ${brani.length} brani · i segni e le note in viola sono indicazioni per chi legge, i promemoria in verde vengono dagli Appunti: nessuno va letto ad alta voce`}${free.length && brani.length ? uiText(' · il testo in corsivo grigio è fuori dai brani e non viene registrato') : ''}.</p>
+  ${L.length ? `<p class="legenda">${L.map(x => `<span>${x}</span>`).join('')}</p>` : ''}
+  ${body}</body></html>`;
+  let frame = $('#hsPrintFrame');
+  if (frame) frame.remove();
+  frame = h('iframe', { id: 'hsPrintFrame', title: uiText('Partitura da stampare'), 'aria-hidden': 'true', style: 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0' });
+  frame.srcdoc = html;
+  frame.addEventListener('load', () => { try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (e) { core.notify('error', uiText('Stampa non disponibile: ') + e.message); } }, { once: true });
+  document.body.append(frame);
+}
+
+// ------------------------------------------------------------------ esempi
+// Esempi dimostrativi. Come lavora chi legge per mestiere: un brano è un
+// movimento della scena, letto tutto in una take (un paragrafo, 25-35 s);
+// si taglia dove cambiano scena, tono o suono. Dentro il brano non si
+// spezza il testo: respiri, pause ed enfasi si segnano nel copione, poche.
+// Le indicazioni ancorate al testo dichiarano il frammento a cui si
+// riferiscono: at = punto subito dopo il frammento, on = il frammento stesso.
+const DEMOS = {
+  semplice: {
+    title: uiText('Una mattina in piazza (esempio)'),
+    brani: [
+      ['bdemoa', uiText('Era una mattina come tante altre. Le botteghe stavano aprendo e la piazza cominciava ad animarsi: il fornaio sistemava le ceste sul banco, due ragazzi trascinavano un carretto di cassette vuote, e dalla fontana arrivava il rumore dell\'acqua. Mia nonna diceva che a quell\'ora la città sembrava svegliarsi piano, senza fretta. Anche lei, quella mattina, era lì: aveva dodici anni e un cesto da riempire.')],
+      ['bdemob', uiText('Nessuno poteva immaginare quello che sarebbe successo di lì a poche ore. Verso mezzogiorno, dal fondo della strada, arrivò un rumore di passi: tanti, pesanti, tutti allo stesso ritmo. Le voci si abbassarono. Il fornaio smise di gridare i suoi prezzi e qualcuno, senza dire niente, cominciò a chiudere le imposte.')],
+      ['bdemoc', uiText('Quel giorno avrebbe cambiato la storia della città. Lei non capì subito che cosa stava accadendo; capì soltanto che la piazza, all\'improvviso, era diventata silenziosa. Molti anni dopo, quando me lo raccontava, si fermava sempre nello stesso punto: il momento in cui, dal campanile, arrivò il primo rintocco.')]
+    ],
+    cues: [
+      { brano: 'bdemoa', type: 'ambiente', note: uiText('La piazza si anima'), sample: 'piazza', position: 'inizio', span: 2, loop: true, gain: 1 },
+      { brano: 'bdemoa', type: 'interpretazione', note: uiText('Tono calmo, come un ricordo: senza fretta') },
+      { brano: 'bdemoa', type: 'respiro', level: 'breve', note: '', at: uiText('senza fretta.') },
+      { brano: 'bdemoa', type: 'interpretazione', scope: 'enfasi', note: uiText('È una bambina: deve sentirsi'), on: uiText('dodici anni') },
+      { brano: 'bdemob', type: 'effetto', note: uiText('Passi lontani, prima della voce'), sample: 'passi-selciato', position: 'inizio', offset: 0, wait: true, gain: 1 },
+      { brano: 'bdemob', type: 'interpretazione', note: uiText('Rallentare, abbassare la voce') },
+      { brano: 'bdemob', type: 'interpretazione', scope: 'testo', note: uiText('Scandire, quasi a tempo con i passi'), on: uiText('tanti, pesanti, tutti allo stesso ritmo') },
+      { brano: 'bdemob', type: 'respiro', level: 'espressiva', note: uiText('Il silenzio della piazza'), at: uiText('Le voci si abbassarono.') },
+      { brano: 'bdemoc', type: 'pausa', position: 'prima', duration: 2 },
+      { brano: 'bdemoc', type: 'interpretazione', note: uiText('Lento, a voce bassa; lasciare spazio al silenzio') },
+      { brano: 'bdemoc', type: 'interpretazione', scope: 'enfasi', note: '', on: uiText('silenziosa') },
+      { brano: 'bdemoc', type: 'respiro', level: 'espressiva', note: '', at: uiText('era diventata silenziosa.') },
+      { brano: 'bdemoc', type: 'effetto', note: uiText('Rintocco finale'), sample: 'campana', position: 'fine', offset: 0.3, gain: 0.9 }
+    ]
+  },
+  articolato: {
+    title: uiText('Temporale sul porto (esempio)'),
+    brani: [
+      ['bporta', uiText('La sera scendeva sul porto. Le barche rientravano lente, una dietro l\'altra, e i pescatori si chiamavano da una banchina all\'altra per avere una mano con le cime. Dalle osterie arrivavano voci e risate; qualcuno, più in là, provava a cantare. Era la fine di una giornata buona, e tutti lo sapevano.')],
+      ['bportb', uiText('Poi il vento cambiò. Arrivò dal mare, freddo, e fece sbattere le vele ancora aperte. In pochi minuti il cielo si fece scuro come se fosse già notte, e le prime gocce batterono sui tetti: prima rade, poi sempre più fitte.')],
+      ['bportc', uiText('Qualcuno corse a chiudere le imposte; una porta sbatté più volte, lontano. I pescatori lasciarono le reti dove stavano e cercarono riparo sotto i portici. Nessuno parlava più: si sentivano soltanto la pioggia e il mare.')],
+      ['bportd', uiText('Quando la campana suonò, la piazza era ormai vuota. Sulla banchina era rimasta solo una lanterna accesa, che oscillava nel vento. L\'avrebbero ritrovata così la mattina dopo: spenta, ma ancora al suo posto.')]
+    ],
+    cues: [
+      { id: 'cportopiazza', brano: 'bporta', type: 'ambiente', note: uiText('Voci dalle osterie'), sample: 'piazza', position: 'inizio', span: 1, loop: true, gain: 0.9 },
+      { brano: 'bporta', type: 'interpretazione', note: uiText('Disteso, quasi cantato') },
+      { brano: 'bporta', type: 'respiro', level: 'breve', note: '', at: uiText('provava a cantare.') },
+      { brano: 'bportb', type: 'ambiente', note: uiText('Il vento si alza'), sample: 'vento', position: 'inizio', span: 2, loop: true, gain: 1 },
+      { brano: 'bportb', type: 'ambiente', note: uiText('Arriva la pioggia'), sample: 'pioggia', position: 'inizio', span: 3, loop: true, gain: 0.8 },
+      { brano: 'bportb', type: 'interpretazione', note: uiText('Più veloce, cresce la tensione') },
+      { brano: 'bportb', type: 'interpretazione', scope: 'enfasi', note: uiText('Il punto di svolta'), on: uiText('Poi il vento cambiò.') },
+      { id: 'cportoporta', brano: 'bportc', type: 'effetto', note: uiText('Una porta sbatte'), sample: 'porta-legno', position: 'inizio', offset: 0.8, gain: 0.9 },
+      { brano: 'bportc', type: 'effetto', note: uiText('Passi di corsa'), sample: 'passi-selciato', position: 'inizio', offset: 0, gain: 0.8 },
+      { brano: 'bportc', type: 'interpretazione', scope: 'testo', note: uiText('Più piano, quasi sottovoce'), on: uiText('Nessuno parlava più: si sentivano soltanto la pioggia e il mare.') },
+      { brano: 'bportc', type: 'pausa', position: 'dopo', duration: 1.5 },
+      { brano: 'bportd', type: 'effetto', note: uiText('La campana'), sample: 'campana', position: 'inizio', offset: 0, wait: true, gain: 0.9 },
+      { brano: 'bportd', type: 'interpretazione', note: uiText('Lento, a voce bassa') },
+      { brano: 'bportd', type: 'respiro', level: 'espressiva', note: '', at: uiText('la mattina dopo:') }
+    ],
+    // Modifiche manuali di montaggio già presenti nell'esempio.
+    edits: { 'c-cportoporta': { dStart: -0.4, gain: 0.7 }, 'c-cportopiazza': { fadeOut: 3 } }
+  }
+};
+
+async function createDemo(kind = 'semplice') {
+  const d = DEMOS[kind];
+  // Un paragrafo per brano: gli intervalli si calcolano dal testo lineare
+  // (paragrafi uniti da «\n»), senza marcatori nell'HTML.
+  const html = d.brani.map(([, t]) => `<p>${esc(t)}</p>`).join('');
+  S.adopting = true;
+  try {
+    const doc = core.addDocument(d.title, html);
+    const p = { ...M.emptyProject(doc.id), enabled: true };
+    let at = 0;
+    const starts = {};
+    for (const [id, t] of d.brani) { starts[id] = at; p.anchors[id] = { s: at, e: at + t.length, v: 1 }; p.brani[id] = { created: Date.now() }; at += t.length + 1; }
+    p.cues = d.cues.map(({ at: after, on, ...c }) => {
+      const cue = { id: c.id || M.uid('c'), ...c };
+      // Indicazioni ancorate al testo: punto dopo un frammento, oppure il frammento.
+      const frag = after || on;
+      if (frag) {
+        const text = d.brani.find(([id]) => id === c.brano)[1], i = text.indexOf(frag);
+        if (i < 0) throw new Error(uiText`Esempio: «${frag}» non è nel brano ${c.brano}`);
+        const s = starts[c.brano] + i;
+        p.anchors[cue.id] = after ? { s: s + frag.length, e: s + frag.length, v: 1, kind: 'point' } : { s, e: s + frag.length, v: 1, kind: 'span' };
+      }
+      return cue;
+    });
+    p.edits = JSON.parse(JSON.stringify(d.edits || {}));
+    await store.putProject(p);
+  } finally { S.adopting = false; }
+  await loadDocProject();
+  setScorePanel(true);
+  core.notify('info', uiText('Esempio dimostrativo: testo inventato, non una ricostruzione storica.'));
+}
+
+// ------------------------------------------------------------------ menu Esporta
+// Due sezioni accanto a «Documento»: il prodotto sonoro finito e il progetto
+// da cui si continua a lavorare. Ogni voce dice perché non è disponibile.
+function registerExports() {
+  HSW.exportSections.push(() => {
+    resolve();
+    const brani = S.resolved.brani;
+    const voices = brani.filter(b => M.selectedTake(S.project, b.id)).length;
+    const noAudio = !brani.length ? uiText('Serve almeno un brano: aprilo dalla Partitura in Scrittura')
+      : !voices ? uiText('Serve almeno una voce: registrala o importala in Registrazione') : false;
+    const audio = profile => () => {
+      if (S.view !== 'montaggio') { S.montage.status = null; }
+      openExportDialog({ profile, change: fn => { fn(); persist(); }, setStatus: () => {} });
+    };
+    return {
+      id: 'audio', title: uiText('Produzione sonora'), hint: voices ? uiText`${voices} ${voices === 1 ? uiText('brano registrato') : uiText('brani registrati')} su ${brani.length}: si esporta il montaggio com'è ora.` : uiText('Il racconto sonoro finito, da ascoltare o pubblicare.'),
+      items: [
+        { label: uiText('MP3 narrazione'), hint: uiText('192 kbps, stereo: voce con ambienti e suoni'), icon: 'download', attrs: { 'data-export': 'audio-narrazione' }, disabled: noAudio, run: audio('narrazione') },
+        { label: uiText('MP3 voce'), hint: uiText('96 kbps, mono: file leggero di sola voce'), icon: 'download', attrs: { 'data-export': 'audio-voce' }, disabled: noAudio, run: audio('voce') },
+        { label: uiText('WAV master'), hint: uiText('Qualità piena, per archiviare o rielaborare'), icon: 'download', attrs: { 'data-export': 'audio-master' }, disabled: noAudio, run: audio('master') },
+        { label: uiText('Partitura narrativa stampabile'), hint: uiText('Testo e indicazioni di regia, per chi legge e registra'), icon: 'print', attrs: { 'data-export': 'score' }, disabled: !brani.length && uiText('Serve almeno un brano: aprilo dalla Partitura in Scrittura'), run: () => printScore() }
+      ]
+    };
+  }, () => ({
+    id: 'progetto', title: uiText('Progetto modificabile'), hint: uiText('Per continuare a lavorarci, anche su un altro computer: si riapre con «Apri».'),
+    items: [
+      { label: uiText`Progetto (${EXTENSION})`, hint: S.project && !M.isBlankProject(S.project) ? uiText('Questo documento: testo, partitura, registrazioni, suoni e montaggio') : uiText('Questo documento: il testo; partitura e registrazioni quando ci saranno'), icon: 'docs', attrs: { 'data-export': 'project' }, run: () => exportProjectFile() },
+      { label: uiText`Raccolta di progetti (${EXTENSION})…`, hint: uiText('Più documenti in un solo file, per esempio i lavori di un laboratorio'), icon: 'docs', attrs: { 'data-export': 'collection' }, run: () => exportCollectionFile() }
+    ]
+  }));
+}
+
+// ------------------------------------------------------------------ avvio
+const resolveSoon = debounce(() => {
+  resolve();
+  noticeNewOrphans();
+  if (S.view === 'scrittura' && document.body.classList.contains('hs-score-panel')) { renderScoreIfIdle(); drawMargin(); }
+}, 250);
+function renderScoreIfIdle() {
+  // Non ridisegnare la partitura mentre si compila un'indicazione.
+  if (S.editingCue && document.activeElement && $('#hsScore').contains(document.activeElement)) return;
+  if (S.editingNote && document.activeElement && $('#hsNotes').contains(document.activeElement)) return;
+  if ($('#hsLibrary')) return;
+  renderScore();
+}
+
+async function init() {
+  if (!core) { console.warn('[Studio] adattatore del Writer non disponibile'); return; }
+  buildShell();
+  initAside();
+  await Promise.all([loadCatalog(), loadUserSamples()]);
+  HSW.openArchive = openArchive;
+  HSW.languageChangeBlocked = () => hasDrafts() || !!(S.recorder || S.splitting || S.montage.adapt);
+  // Cambio di documento con una modifica non salvata della Partitura: si
+  // chiede prima (il core cambia documento solo dopo la decisione).
+  HSW.docChangeGuard = proceed => {
+    if (!hasDrafts()) return false;
+    guardDrafts(proceed, uiText('cambiare documento'));
+    return true;
+  };
+  HSW.privacyExtra = async () => {
+    const u = await store.usage();
+    if (!u.recordings) return '';
+    const mb = u.bytes / 1048576;
+    return uiText`Le registrazioni e i suoni di Studio sono <strong>${u.recordings}</strong> (circa ${mb < 1 ? Math.max(1, Math.round(u.bytes / 1024)) + ' KB' : mb.toFixed(1) + ' MB'}) e vengono eliminati insieme ai documenti.`;
+  };
+  // Accesso in sola lettura per i test e la diagnostica.
+  HSW.studioApi = { state: S, compose, resolve, refresh, persist, activeStreams: A.activeStreams, flushSaves };
+  HSW.studioReady = true;
+  registerExports();
+  // Gli intervalli seguono ogni modifica subito (anche annulla/ripeti del core);
+  // la Partitura si ridisegna poco dopo.
+  document.addEventListener('hsw:input', e => { trackInput(!!(e.detail && e.detail.replaced)); if (S.project) resolveSoon(); });
+  // Ctrl+Z / Ctrl+Y (e i pulsanti annulla/ripeti) annullano prima le
+  // operazioni del pannello fatte su questo stesso testo, poi il testo.
+  document.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const k = e.key.toLowerCase();
+    const redo = k === 'y' || (k === 'z' && e.shiftKey);
+    if (k !== 'z' && k !== 'y') return;
+    const a = document.activeElement;
+    if (a && a !== document.body && !(core.editorEl && (a === core.editorEl || core.editorEl.contains(a))) && a.matches('input, textarea, select, [contenteditable]')) return;
+    if (undoKey(redo)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  for (const [id, redo] of [['undoBtn', false], ['redoBtn', true]]) {
+    const b = document.getElementById(id);
+    if (b) b.addEventListener('click', e => { if (undoKey(redo)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  }
+  document.addEventListener('hsw:render', () => { if (S.project) setTimeout(() => { resolve(); drawMargin(); }, 0); });
+  document.addEventListener('hsw:doc', () => loadDocProject());
+  document.addEventListener('hsw:docdeleted', e => { dropMirror(e.detail.id); store.deleteProject(e.detail.id).catch(err => console.warn('[Studio]', err)); });
+  document.addEventListener('hsw:alldeleted', () => { store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
+  window.addEventListener('resize', redrawMargin);
+  // Il montaggio ha un proprio annulla/ripeti: i tasti vengono intercettati prima del core.
+  document.addEventListener('keydown', onMontageKey, true);
+  document.addEventListener('keydown', e => {
+    if (!S.project || e.defaultPrevented) return;
+    if (e.altKey && !e.ctrlKey && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); setView(['scrittura', 'registrazione', 'montaggio'][+e.key - 1]); }
+    if (e.key === 'Escape' && S.view !== 'scrittura' && !document.querySelector('.modal.open') && !S.recorder && !S.montage.selected) setView('scrittura');
+  });
+  window.addEventListener('pagehide', () => stopMonitor());
+  await loadDocProject();
+  document.documentElement.classList.add('hs-studio-ready');
+}
+
+// I moduli vengono eseguiti prima di DOMContentLoaded, cioè prima che il
+// Writer si avvii: aspettiamo l'avvio (o partiamo subito se è già avvenuto).
+if (core && core.ui) init();
+else window.addEventListener('DOMContentLoaded', () => init());

@@ -1,0 +1,80 @@
+{
+  "_comment": "Registrazioni reali di terzi incluse nella biblioteca. Procedura e criteri: docs/studio/BIBLIOTECA.md. Il file WAV della biblioteca è un adattamento (conversione, taglio, normalizzazione) descritto in 'modifications'. Si rigenerano con: node scripts/import-real-samples.mjs",
+  "sources": [
+    {
+      "id": "reg-pioggia-veranda",
+      "title": "Pioggia sulla veranda (registrazione)",
+      "category": "ambiente",
+      "tags": [
+        "pioggia",
+        "temporale",
+        "esterno",
+        "tuono"
+      ],
+      "url": "https://upload.wikimedia.org/wikipedia/commons/7/7c/Rain_on_a_veranda_and_t.ogg",
+      "page": "https://commons.wikimedia.org/wiki/File:Rain_on_a_veranda_and_t.ogg",
+      "bytes": 395253,
+      "author": "ezwa (via PDSounds)",
+      "license": "Pubblico dominio",
+      "licenseUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+      "start": 4,
+      "length": 12,
+      "loop": true,
+      "peak": 0.45,
+      "nature": "documentaria",
+      "place": null,
+      "year": null,
+      "context": "Pioggia e tuoni registrati da una veranda; luogo e data non indicati dall'autore.",
+      "licenseChecked": "2026-11-30"
+    },
+    {
+      "id": "reg-porta-armadio",
+      "title": "Anta che sbatte (registrazione)",
+      "category": "effetto",
+      "tags": [
+        "porta",
+        "anta",
+        "colpo",
+        "chiusura"
+      ],
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d2/Slam_closet_door_%28Gravity_Sound%29.wav",
+      "page": "https://commons.wikimedia.org/wiki/File:Slam_closet_door_(Gravity_Sound).wav",
+      "bytes": 530988,
+      "author": "Gravity Sound",
+      "license": "CC BY 4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "auto": true,
+      "maxLength": 3,
+      "peak": 0.7,
+      "nature": "ricostruzione",
+      "place": null,
+      "year": null,
+      "context": "Anta d'armadio sbattuta per una raccolta di effetti sonori: rappresenta una porta che si chiude, non un luogo preciso.",
+      "licenseChecked": "2026-11-30"
+    },
+    {
+      "id": "reg-campana-chorzow",
+      "title": "Campana della chiesa di Lutero, Chorzów (registrazione)",
+      "category": "effetto",
+      "tags": [
+        "campana",
+        "rintocco",
+        "chiesa"
+      ],
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d6/Chorzow_Luther_church_bell_ringing_2021.opus",
+      "page": "https://commons.wikimedia.org/wiki/File:Chorzow_Luther_church_bell_ringing_2021.opus",
+      "bytes": 442775,
+      "author": "Adrian Tync",
+      "license": "CC BY-SA 4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "auto": true,
+      "maxLength": 9,
+      "peak": 0.7,
+      "nature": "documentaria",
+      "place": "Chiesa di Lutero, Chorzów (Slesia, Polonia)",
+      "year": 2021,
+      "context": "Campana di una chiesa luterana registrata sul posto: una campana reale, ma non italiana.",
+      "licenseChecked": "2026-11-30"
+    }
+  ]
+}

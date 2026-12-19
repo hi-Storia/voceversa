@@ -1,0 +1,51 @@
+{
+  "appName": "VoceVersa",
+  "shortName": "VoceVersa",
+  "editionVersion": "0.1.0",
+  "description": "Ambiente di scrittura per la scuola: i testi restano nel browser, nessun account, nessun server.",
+  "lang": "it",
+  "themeColor": "#1E6078",
+  "backgroundColor": "#EEF4F6",
+  "cachePrefix": "hi-storia-writer",
+  "defaults": {
+    "theme": "hi-storia",
+    "fontFamily": "'Source Serif 4', Georgia, serif",
+    "fontSize": 19,
+    "lineHeight": 1.7,
+    "paperWidth": 780,
+    "soundType": "off",
+    "volume": 30,
+    "bellEnabled": false,
+    "carriageEnabled": false,
+    "strikeAnim": false,
+    "pageBackground": "blank",
+    "goal": 0
+  },
+  "extraFonts": [
+    [
+      "'Source Serif 4', Georgia, serif",
+      "Source Serif (graziato, consigliato)"
+    ]
+  ],
+  "extraThemes": [
+    {
+      "id": "hi-storia",
+      "label": "Hi-Storia",
+      "metaColor": "#EEF4F6"
+    },
+    {
+      "id": "hi-storia-notte",
+      "label": "Hi-Storia notte",
+      "metaColor": "#102F3A"
+    }
+  ],
+  "credits": {
+    "upstreamName": "Typewriter Web",
+    "upstreamAuthor": "Tasmon Islam",
+    "upstreamUrl": "https://github.com/tasmon/Typewriter",
+    "license": "MIT"
+  },
+  "features": {
+    "studio": true
+  }
+}

@@ -1,0 +1,83 @@
+{
+  "passi-selciato": {
+    "title": "Footsteps on cobblestones",
+    "tags": [
+      "footsteps",
+      "walking",
+      "street"
+    ]
+  },
+  "porta-legno": {
+    "title": "Wooden door",
+    "tags": [
+      "door",
+      "creak",
+      "closing"
+    ]
+  },
+  "campana": {
+    "title": "Bell",
+    "tags": [
+      "bell",
+      "ringing",
+      "church"
+    ]
+  },
+  "vento": {
+    "title": "Wind",
+    "tags": [
+      "wind",
+      "outdoors",
+      "storm"
+    ]
+  },
+  "piazza": {
+    "title": "Busy square",
+    "tags": [
+      "square",
+      "voices",
+      "market",
+      "crowd"
+    ]
+  },
+  "pioggia": {
+    "title": "Rain",
+    "tags": [
+      "rain",
+      "storm"
+    ]
+  },
+  "reg-pioggia-veranda": {
+    "title": "Rain on a porch (recording)",
+    "tags": [
+      "rain",
+      "storm",
+      "outdoors",
+      "thunder"
+    ],
+    "context": "Rain and thunder recorded from a porch. The author gives no location or date.",
+    "modifications": "Adapted by Hi-Storia. Converted to mono WAV at 22050 Hz, selected 12 s from 4.00 s of 30.0 s, normalized (+1.5 dB) and crossfaded for looping (1.5 s)."
+  },
+  "reg-porta-armadio": {
+    "title": "Closet door slamming (recording)",
+    "tags": [
+      "door",
+      "slam",
+      "impact",
+      "closing"
+    ],
+    "context": "A closet door slammed for a sound effects collection. It represents a closing door in no particular place.",
+    "modifications": "Adapted by Hi-Storia. Converted to mono WAV at 22050 Hz, selected 1.321 s from 0.68 s of 2.0 s, normalized (−2.7 dB) and added short fades at both ends."
+  },
+  "reg-campana-chorzow": {
+    "title": "Luther Church bell, Chorzów (recording)",
+    "tags": [
+      "bell",
+      "ringing",
+      "church"
+    ],
+    "context": "A Lutheran church bell recorded on location in Poland.",
+    "place": "Luther Church, Chorzów (Silesia, Poland)",
+    "modifications": "Adapted by Hi-Storia. Converted to mono WAV at 22050 Hz, selected 9 s from 0.04 s of 46.5 s, normalized (−2.4 dB) and added short fades at both ends."
+  }
+}

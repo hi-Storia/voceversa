@@ -1,0 +1,50 @@
+# Genera la versione distribuibile ed esegue i test di regressione.
+# Non pubblica nulla su Aruba: l'artefatto "hi-storia-writer-dist" va
+# scaricato e caricato manualmente (vedi .github/README.it.md, "Avvio locale").
+name: Build e test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # I test di aggiornamento verificano anche due commit storici di Typewriter.
+          fetch-depth: 0
+          submodules: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+
+      - name: Build
+        run: npm run build
+
+      - name: Test (originale, edizione, build)
+        run: npx playwright test
+
+      - name: Pacchetto zip
+        run: npm run package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hi-storia-writer-dist
+          path: dist/
+          include-hidden-files: true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rapporto-test
+          path: test-results/
