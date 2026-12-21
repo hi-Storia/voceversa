@@ -45,6 +45,8 @@ VoceVersa nasce nei laboratori di [Hi-Storia](https://www.hi-storia.it/) dedicat
 | Condividere l’ascolto | **MP3 narrazione**, **MP3 voce** o **WAV master**. Controlla i crediti dei suoni usati. |
 | Leggere su carta | **Partitura narrativa stampabile** oppure il solo documento. |
 
+**Se apri più schede**, solo una alla volta può usare l’archivio locale, anche per documenti diversi. Attendi la conferma del salvataggio e chiudi la scheda attiva. La successiva aprirà automaticamente i dati aggiornati.
+
 **Su un computer condiviso** chi usa lo stesso profilo del browser può riaprire i lavori. Prima di lasciare la postazione esporta il progetto, verifica la copia e gestisci i dati locali da **I tuoi dati**. Il salvataggio automatico resta nel browser.
 
 ## Avvio locale

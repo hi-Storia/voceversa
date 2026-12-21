@@ -1,4 +1,6 @@
 {
+  "VoceVersa è già aperto in un’altra scheda. Chiudila per continuare qui. I documenti aggiornati si apriranno automaticamente.": "VoceVersa is open in another tab. Close that tab to continue here. Your updated documents will open automatically.",
+  "Impossibile accedere all’archivio locale. Controlla le autorizzazioni del browser e ricarica la pagina.": "Cannot access local storage. Check your browser permissions and reload this page.",
   "Aggancio mancante: {0}.{1}": "Missing hook · {0}.{1}",
   "Classe Settings non trovata": "Settings class not found",
   "Benvenuto in VoceVersa": "Welcome to VoceVersa",

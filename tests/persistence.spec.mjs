@@ -5,9 +5,98 @@
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { openApp, editor, newDoc, download, storedDocs, selectDocByTitle } from './helpers.mjs';
-import { openDemo, openBrano, studioState, exportMenu } from './studio-helpers.mjs';
+import { openDemo, openBrano, studioState, exportMenu, studioReady } from './studio-helpers.mjs';
 
 const status = page => page.locator('#saveStatus');
+
+async function waitingTab(page, path = './') {
+  const other = await page.context().newPage();
+  await other.goto(path);
+  await expect(other.locator('#hswTabWait')).toBeVisible({ timeout: 3500 });
+  expect(await other.evaluate(() => !!HSW.core.docs)).toBe(false);
+  return other;
+}
+
+test('schede: due avvii simultanei inizializzano un solo archivio', async ({ page }) => {
+  const tabs = [page, await page.context().newPage()];
+  await Promise.all(tabs.map(tab => tab.goto('./')));
+  const active = await Promise.race(tabs.map(async tab => {
+    await tab.locator('.app-container.visible').waitFor();
+    return tab;
+  }));
+  const waiting = tabs.find(tab => tab !== active);
+  await expect(waiting.locator('#hswTabWait')).toBeVisible();
+  const first = await storedDocs(active);
+  expect(first.docs).toHaveLength(1);
+  await active.close();
+  await studioReady(waiting);
+  expect((await storedDocs(waiting)).docs[0].id).toBe(first.docs[0].id);
+});
+
+test('schede: tornando indietro si attende senza risalvare la vecchia copia', async ({ page }) => {
+  await openApp(page);
+  await newDoc(page);
+  const other = await waitingTab(page);
+  await page.goto('about:blank');
+  await studioReady(other);
+  await editor(other).fill('Testo dopo il passaggio');
+  await expect.poll(async () => JSON.stringify(await storedDocs(other))).toContain('Testo dopo il passaggio');
+  await page.goBack();
+  await expect(page.locator('#hswTabWait')).toBeVisible();
+  await other.close();
+  await studioReady(page);
+  await expect(editor(page)).toHaveText('Testo dopo il passaggio');
+});
+
+test('schede: senza Web Locks solo una scheda alla volta può aprire l’archivio', async ({ page }) => {
+  await page.context().addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+  await openApp(page);
+  const second = await waitingTab(page);
+  const third = await waitingTab(page);
+  await page.close();
+  await studioReady(second);
+  await expect(third.locator('#hswTabWait')).toBeVisible();
+  await second.close();
+  await studioReady(third);
+  await expect(third.locator('#hswTabWait')).toHaveCount(0);
+});
+
+test('schede: il passaggio di controllo carica le ultime modifiche a testo e partitura', async ({ page }) => {
+  await openApp(page);
+  await openDemo(page);
+  const other = await waitingTab(page);
+  await addInterpretation(page, 0, 'Voce nella prima scheda');
+  await page.locator('#hswTitle').fill('Titolo aggiornato');
+  await page.locator('#hswTitle').blur();
+  await expect(status(page)).toHaveAttribute('data-state', 'saved');
+  await page.close();
+  await studioReady(other);
+  await expect(other.locator('#hswTitle')).toHaveValue('Titolo aggiornato');
+  expect(JSON.stringify(await studioState(other))).toContain('Voce nella prima scheda');
+  await expect(other.locator('#hswTabWait')).toHaveCount(0);
+});
+
+test('schede: Nuovo attende, la chiusura di una scheda in coda non riscrive l’elenco', async ({ page }) => {
+  await openApp(page);
+  await newDoc(page);
+  const next = await waitingTab(page, './?new=1');
+  const cancelled = await waitingTab(page);
+  await editor(page).fill('Testo originale');
+  await expect.poll(async () => JSON.stringify(await storedDocs(page))).toContain('Testo originale');
+  const before = await storedDocs(page);
+  await cancelled.close({ runBeforeUnload: true });
+  await page.close();
+  await studioReady(next);
+  await expect(editor(next)).toHaveText('');
+  await editor(next).fill('Secondo documento');
+  await expect.poll(async () => JSON.stringify(await storedDocs(next))).toContain('Secondo documento');
+  await next.reload();
+  await studioReady(next);
+  const after = await storedDocs(next);
+  expect(after.docs).toHaveLength(before.docs.length + 1);
+  expect(JSON.stringify(after.docs)).toContain('Testo originale');
+  expect(JSON.stringify(after.docs)).toContain('Secondo documento');
+});
 
 async function addInterpretation(page, n, text) {
   await page.locator('.hs-brano').nth(n).locator('[data-add-cue]').click();

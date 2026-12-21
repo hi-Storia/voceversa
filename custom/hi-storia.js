@@ -229,6 +229,7 @@
     // Il core salva i documenti in localStorage e, se fallisce, lo segnala solo
     // con una notifica. Verifichiamo che la scrittura sia davvero avvenuta.
     wrap(DocumentStore.prototype, 'DocumentStore', 'save', orig => function () {
+      if (left) return; // pagina ripristinata dalla cache, in attesa del reload
       const r = orig.apply(this, arguments);
       let ok = false;
       try {
@@ -1623,8 +1624,72 @@
     $('#hswTitle').lang = HSW.writingLanguage;
   }
 
-  // Questo listener è registrato dopo quello di app.js: l'app è già avviata.
-  window.addEventListener('DOMContentLoaded', () => {
+  // Il core salva tutto tw-docs anche per un solo documento, a intervalli
+  // e in beforeunload. Il lock deve precedere la lettura iniziale e coprire
+  // anche Studio. Stesso nome per tutte le installazioni sulla stessa origine.
+  const writerKey = 'voceversa:tw-docs';
+  const bootWriter = window.boot;
+  let releaseWriter, waitTimer;
+  let left = false;
+  window.addEventListener('pagehide', () => {
+    left = true;
+    clearTimeout(waitTimer);
+    releaseWriter?.();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) location.reload();
+  });
+  function showWait(message) {
+    const splash = $('#splash .splash-content');
+    splash.querySelector('.splash-loader, #hswTabWait')?.remove();
+    splash.append(h('p', { id: 'hswTabWait', role: 'status' }, message));
+  }
+  function startWriter(release) {
+    clearTimeout(waitTimer);
+    if (left) { release(); return; }
+    releaseWriter = release;
+    $('#hswTabWait')?.remove();
+    bootWriter();
+    setupWriter();
+    if (HSW.core.ui) emit('hsw:ready', {});
+  }
+  function lockError() {
+    clearTimeout(waitTimer);
+    showWait(uiText('Impossibile accedere all’archivio locale. Controlla le autorizzazioni del browser e ricarica la pagina.'));
+  }
+  // Senza Web Locks (ad esempio HTTP), usiamo una connessione IndexedDB
+  // dedicata, senza dati. Solo chi ottiene l'upgrade entra. L'upgrade
+  // successivo aspetta la chiusura della connessione precedente.
+  function reserveDatabase(version) {
+    if (left) return;
+    let request;
+    try { request = indexedDB.open(writerKey, version); }
+    catch { lockError(); return; }
+    let upgraded = false;
+    request.onupgradeneeded = () => { upgraded = true; };
+    request.onerror = () => {
+      if (request.error.name === 'VersionError') reserveDatabase();
+      else lockError();
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      if (upgraded) startWriter(() => db.close());
+      else {
+        db.close();
+        reserveDatabase(db.version + 1);
+      }
+    };
+  }
+  window.boot = function () {
+    waitTimer = setTimeout(() => showWait(uiText('VoceVersa è già aperto in un’altra scheda. Chiudila per continuare qui. I documenti aggiornati si apriranno automaticamente.')), 250);
+    if (navigator.locks?.request) {
+      navigator.locks.request(writerKey, () => new Promise(startWriter)).catch(lockError);
+    } else {
+      reserveDatabase();
+    }
+  };
+
+  function setupWriter() {
     try {
       if (typeof ui === 'undefined' || !ui) { problem(uiText('Avvio del core non riuscito')); return; }
       wireTitleField();
@@ -1659,5 +1724,5 @@
     } catch (err) {
       problem(uiText('Inizializzazione non riuscita: ') + err.message);
     }
-  });
+  }
 })();

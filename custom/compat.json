@@ -94,6 +94,8 @@
   },
   "appJs": {
     "required": [
+      "function boot()",
+      "boot();",
       "class Settings",
       "this.defaults = {",
       "load() {",

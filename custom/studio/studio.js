@@ -722,7 +722,6 @@ async function init() {
   document.documentElement.classList.add('hs-studio-ready');
 }
 
-// I moduli vengono eseguiti prima di DOMContentLoaded, cioè prima che il
-// Writer si avvii: aspettiamo l'avvio (o partiamo subito se è già avvenuto).
+// Il Writer può restare in attesa di un'altra scheda dopo DOMContentLoaded.
 if (core && core.ui) init();
-else window.addEventListener('DOMContentLoaded', () => init());
+else document.addEventListener('hsw:ready', () => init(), { once: true });
