@@ -45,6 +45,8 @@ VoceVersa grew out of [Hi-Storia](https://www.hi-storia.it/) workshops on cultur
 | Share the finished piece | **Narration MP3** for the mix, **Voice MP3** for voice only or **WAV master**. Check the credits for the sounds you used. |
 | Read on paper | **Printable narrative score** for the annotated script, or export the document alone. |
 
+**Use the journal** to record your choices with text, images and voice notes. Turn on guided questions in Settings. When exporting a project or collection, uncheck **Include the journal** to share a copy without those details. The journal stays in your browser.
+
 **If you open several tabs**, only one at a time can use the local library, even for different documents. Wait for the save confirmation and close the active tab. The next tab will automatically load the latest data.
 
 **On a shared computer**, anyone using the same browser profile can reopen your work. Before leaving, export your project, check the copy and manage local data under **Your data**. Autosave stays in the browser.

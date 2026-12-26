@@ -105,41 +105,103 @@ const TRACK_HINT = { voce: uiText('Voce: le registrazioni dei brani'), effetti: 
 // scelte di uniformazione delle singole take.
 // Anche il suono scelto per effetti e ambienti (completare un «da reperire» si annulla qui)
 // e i materiali perduti da un archivio di allora con le loro clip (il recupero si annulla qui).
+//
+// Gli stessi dati cambiano anche altrove: la Partitura toglie e riporta suoni e modifiche, la
+// Registrazione taglia i silenzi. Perciò un passo non rimette uno stato intero: tiene lo stato da cui
+// parte e quello a cui porta ({ from, to }) e, su ciò che c'è adesso, cambia solo ciò che li distingue.
 const snapshot = () => JSON.stringify({ edits: S.project.edits, freeClips: S.project.freeClips, mix: S.project.mix, post: S.project.post, keep: S.project.takes.map(t => [t.id, !!t.keepLevel]),
-  lostClips: S.project.lostClips || null, missingMaterials: S.project.missingMaterials || null,
+  lostClips: S.project.lostClips || null, missingMaterials: S.project.missingMaterials || null, brani: Object.keys(S.project.brani).map(id => [id]),
   samples: S.project.cues.filter(c => c.type === 'effetto' || c.type === 'ambiente').map(c => [c.id, c.sample || null]) });
-function restore(json) {
-  const s = JSON.parse(json);
+function restore(s) {
   S.project.edits = s.edits; S.project.freeClips = s.freeClips; S.project.mix = s.mix; S.project.post = s.post;
-  // Istantanee precedenti senza questi campi (stessa sessione): non toccano i materiali perduti.
-  for (const k of ['lostClips', 'missingMaterials']) if (k in s) { if (s[k]) S.project[k] = s[k]; else delete S.project[k]; }
-  const keep = new Map(s.keep || []);
+  for (const k of ['lostClips', 'missingMaterials']) if (s[k]) S.project[k] = s[k]; else delete S.project[k];
+  const keep = new Map(s.keep);
   for (const t of S.project.takes) if (keep.has(t.id)) t.keepLevel = keep.get(t.id) || undefined;
-  const samples = new Map(s.samples || []);
+  const samples = new Map(s.samples);
   for (const c of S.project.cues) if (samples.has(c.id)) { if (samples.get(c.id)) c.sample = samples.get(c.id); else delete c.sample; }
 }
+const isObject = v => !!v && typeof v === 'object';
+const isMap = v => isObject(v) && !Array.isArray(v);
+/** Elenchi con elementi riconoscibili: oggetti con id (suoni, materiali) o righe [id, …] (take, brani, indicazioni). */
+const keyOf = x => (Array.isArray(x) ? x[0] : isObject(x) ? x.id : undefined);
+const isList = v => Array.isArray(v) && v.every(keyOf);
+const same = (a, b) => a === b || (isObject(a) && isObject(b) && Array.isArray(a) === Array.isArray(b) &&
+  Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => same(a[k], b[k])));
+/**
+ * Rifà su `now` il cambiamento da `from` a `to`, parte per parte: ogni suono, ogni clip, ogni valore.
+ * Ciò che il cambiamento non riguarda resta com'è; ciò che lo riguarda, ma nel frattempo è stato tolto
+ * o cambiato altrove, resta com'è adesso perché è più recente. undefined: non c'è.
+ */
+function merge(now, from, to) {
+  if (same(from, to)) return now;
+  if (same(now, from)) return to;
+  const all = [now, from, to];
+  if (all.every(isList)) {
+    // Ogni elemento vale per intero. L'ordine è quello di `to`; in fondo ciò che è arrivato altrove.
+    const [n, f, t] = all.map(l => new Map(l.map(x => [keyOf(x), x])));
+    return [...new Set([...t.keys(), ...n.keys()])].map(k => (same(n.get(k), f.get(k)) ? t.get(k) : n.get(k))).filter(Boolean);
+  }
+  if (!isMap(now) || !all.every(x => x === undefined || isMap(x))) return now;
+  const out = { ...now };
+  for (const k of Object.keys({ ...from, ...to })) {
+    const v = merge(now[k], (from || {})[k], (to || {})[k]);
+    if (v === undefined) delete out[k]; else out[k] = v;
+  }
+  return to || Object.keys(out).length ? out : undefined;
+}
+/** Le clip di uno stato, ciascuna con il suo suono: voci dei brani, indicazioni sonore, suoni aggiunti a mano. */
+const clipsIn = s => new Map([...s.brani.map(([id]) => ['v-' + id, 'voce']), ...s.samples.map(([id, sample]) => ['c-' + id, sample]), ...s.freeClips.map(f => [f.id, f.source])]);
+/** next: lo stato a cui porta un passo, partendo da adesso. rest: `to` senza ciò che non è potuto tornare. */
+function applyStep(now, from, to) {
+  const copy = s => ({ ...s, edits: { ...s.edits } });
+  const next = copy(merge(now, from, to)), rest = copy(to), then = clipsIn(to), clips = clipsIn(next);
+  for (const [id, e] of Object.entries(next.edits)) {
+    const was = now.edits[id];
+    // Una modifica torna solo con la clip per cui era fatta: non se è stata tolta, o ha un altro suono.
+    // Se era già rimasta senza clip torna com'era: vale di nuovo appena la clip c'è.
+    if (!was && then.has(id) && clips.get(id) !== then.get(id)) { delete next.edits[id]; delete rest.edits[id]; }
+    // I tagli della voce valgono per una take: quelli rifatti altrove restano con la loro.
+    else if (was && was.take && !e.take && (e.trimIn || e.trimOut)) next.edits[id] = { ...e, take: was.take };
+  }
+  return { next, rest };
+}
+/**
+ * Annulla o ripete la modifica più recente di `steps`; il passo contrario va in `back`. Un passo che
+ * adesso non cambierebbe nulla (il suono non c'è più, il valore è stato cambiato altrove) si salta e
+ * resta dov'è: tornerà a valere se la Partitura riporta ciò che riguarda. Se riguarda più clip e ne
+ * manca qualcuna, si fa per quelle che ci sono e resta per le altre.
+ */
+function travel(steps, back) {
+  const now = JSON.parse(snapshot());
+  let skipped = false;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const from = JSON.parse(steps[i].from), to = JSON.parse(steps[i].to), { normCache } = to.post;
+    from.post.normCache = normCache; // la misura del volume finale non è una modifica
+    const { next, rest } = applyStep(now, from, to), done = !same(next, now), partial = !same(rest, to);
+    if (!done || partial) skipped = true;
+    if (!done) continue;
+    if (partial) steps[i].from = JSON.stringify(rest); else steps.splice(i, 1);
+    next.post = { ...next.post, normCache }; // ma vale per una composizione sola: torna quella di allora
+    back.push({ from: JSON.stringify(next), to: JSON.stringify(now) });
+    restore(next);
+    persist(); compose(); renderMix();
+    break;
+  }
+  if (skipped) setMixStatus(uiText('Saltate alcune modifiche: ciò che riguardavano è stato tolto o cambiato in Scrittura o in Registrazione.'));
+}
+export const undo = () => travel(S.montage.undo, S.montage.redo);
+export const redo = () => travel(S.montage.redo, S.montage.undo);
 /** Esegue una modifica di montaggio registrandola per annulla/ripeti. */
 export function change(fn, { redraw = true } = {}) {
   const before = snapshot();
   fn();
-  if (snapshot() === before) return;
-  S.montage.undo.push(before);
+  const after = snapshot();
+  if (after === before) return;
+  S.montage.undo.push({ from: after, to: before });
   if (S.montage.undo.length > 200) S.montage.undo.shift();
   S.montage.redo = [];
   persist();
   if (redraw) { compose(); renderMix(); }
-}
-export function undo() {
-  if (!S.montage.undo.length) return;
-  S.montage.redo.push(snapshot());
-  restore(S.montage.undo.pop());
-  persist(); compose(); renderMix();
-}
-export function redo() {
-  if (!S.montage.redo.length) return;
-  S.montage.undo.push(snapshot());
-  restore(S.montage.redo.pop());
-  persist(); compose(); renderMix();
 }
 export function resetMontageHistory() { S.montage.undo = []; S.montage.redo = []; S.montage.selected = null; }
 
@@ -1748,6 +1810,7 @@ export function setMixStatus(msg, kind = '', opts = {}) {
 // ------------------------------------------------------------------ tastiera
 export function onMontageKey(e) {
   if (S.view !== 'montaggio' || !S.project) return false;
+  if (e.target.closest && e.target.closest('#hsDiary')) return false; // nel diario i tasti sono del diario
   const openMenu = e.key === 'Escape' && document.querySelector('details.hs-menu[open]');
   if (openMenu) {
     e.preventDefault(); e.stopImmediatePropagation();

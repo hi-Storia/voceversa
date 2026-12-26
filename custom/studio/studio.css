@@ -14,6 +14,7 @@
 .hs-nav button .hsw-icon { width: 18px; height: 18px; }
 .hs-nav button:hover { color: var(--text); }
 .hs-nav button.active { color: var(--accent); border-bottom-color: var(--accent); }
+.hs-nav button[aria-busy=true] { color: var(--accent); cursor: progress; } /* scelta: si apre appena arriva il progetto */
 .hs-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -6px; border-radius: 10px; }
 @media (max-width: 1100px) { .hs-nav button { padding: 0 10px; gap: 6px; } }
 @media (max-width: 760px) { .hs-nav { width: 100%; } .hs-nav button { flex: 1 1 0; justify-content: center; padding: 0 4px; } }
@@ -1789,3 +1790,168 @@ body[data-hs-studio-view="montaggio"].hs-mix-msg #hsStatusInfo { display: none; 
 .hs-pick-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .hs-pick-text strong { font-size: 14px; color: var(--hs-ink); overflow-wrap: anywhere; }
 .hs-pick-text .hs-hint { font-size: 12.5px; }
+
+/* ---------------------------------------------------------------- Diario
+   Un cassetto a destra, uguale nei tre ambienti: affianca il lavoro, non lo copre. Rosa scuro
+   (come il diario di Scholasticad), distinto da petrolio, viola, ambra e dal verde degli Appunti. */
+:root { --hs-dy: #9C1F57; --hs-dy-soft: #FDF0F5; --hs-dy-line: #F1C4D6; }
+.hs-dy-icon { width: 20px; height: 20px; }
+.hs-diary-btn { position: relative; }
+.hs-diary-btn.active { background: var(--hs-dy-soft); color: var(--hs-dy); }
+.hs-diary-btn:disabled { opacity: .4; cursor: default; }
+/* Bozza non salvata: un punto, senza movimento (niente deve chiamare chi sta registrando). */
+.hs-diary-btn.hs-dy-has-draft::after { content: ''; position: absolute; top: 7px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--hs-dy); box-shadow: 0 0 0 2px var(--bg-elevated, #FFFFFF); }
+.hs-dy-link { display: inline-flex; align-items: center; gap: 5px; color: var(--hs-dy) !important; }
+.hs-dy-link .hs-dy-icon { width: 14px; height: 14px; }
+.hs-takes-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+
+.hs-diary { width: 400px; flex-shrink: 0; overflow-y: auto; box-sizing: border-box; background: #FFFFFF; border-left: 1px solid var(--hs-dy-line); color: var(--hs-ink); font-family: var(--hs-font); }
+.hs-diary[hidden] { display: none; }
+.hs-diary *, .hs-dy-reader * { box-sizing: border-box; }
+/* In Scrittura prende il posto del pannello (che torna com'era chiudendolo): il foglio resta leggibile. */
+@media (max-width: 1599px) { .hs-diary-open.hs-score-panel[data-hs-studio-view="scrittura"] .hs-aside { display: none; } }
+@media (max-width: 1180px) { .hs-diary { width: 340px; } }
+@media (max-width: 900px) { .hs-diary { position: absolute; top: 0; right: 0; bottom: 0; z-index: 45; width: min(400px, 100%); box-shadow: -18px 0 48px rgba(16, 47, 58, .18); } .hs-diary-open .main-content { position: relative; } }
+@media print { .hs-diary { display: none !important; } }
+
+.hs-dy-head { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 8px; padding: 14px 12px 10px 18px; background: #FFFFFF; border-bottom: 1px solid var(--hs-dy-line); }
+.hs-dy-head h2 { margin: 0; font: 900 22px/1.1 var(--hs-font); letter-spacing: -.035em; color: var(--hs-dy); }
+.hs-dy-head p { flex-basis: 100%; margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--hs-muted); }
+.hs-dy-head-tools { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.hs-diary .hs-mini { color: var(--hs-muted); }
+.hs-diary .hs-mini:hover { color: var(--hs-dy); background: var(--hs-dy-soft); }
+.hs-diary .btn .hsw-icon { width: 15px; height: 15px; }
+.hs-diary .hsw-linklike { font-size: 12.5px; }
+.hs-dy-body { padding: 12px 18px 28px; }
+.hs-dy-msg { margin: 0 0 10px; font: 600 12.5px/1.4 var(--hs-font); color: var(--hs-muted); }
+.hs-dy-msg:empty { display: none; }
+.hs-dy-msg.ok { color: var(--hs-success); }
+.hs-dy-msg.error { padding: 8px 10px; border-radius: 9px; background: #FCEDEC; color: var(--hs-danger); }
+.hs-dy-primary.btn-primary { background: var(--hs-dy); border-color: var(--hs-dy); }
+.hs-dy-primary.btn-primary:hover:not(:disabled) { background: #7F1746; border-color: #7F1746; }
+.hs-dy-new { width: 100%; justify-content: center; margin-bottom: 14px; }
+
+.hs-dy-composer { display: flex; flex-direction: column; gap: 10px; padding: 12px; margin-bottom: 18px; border-radius: 14px; background: var(--hs-dy-soft); }
+.hs-dy-composer textarea, .hs-dy-later-form textarea, .hs-dy-who input { width: 100%; padding: 9px 11px; border-radius: 9px; border: 1px solid rgba(156, 31, 87, .28); background: #FFFFFF; color: var(--hs-ink); font: 500 14px/1.5 var(--hs-font); }
+.hs-dy-composer textarea { resize: vertical; min-height: 72px; }
+.hs-dy-composer :is(textarea, input):focus-visible, .hs-dy-later-form textarea:focus-visible { outline: 2px solid var(--hs-dy) !important; outline-offset: 0; }
+.hs-dy-kicker { margin: 0; font: 800 12.5px/1.2 var(--hs-font); color: var(--hs-dy); }
+.hs-dy-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.hs-dy-tools .btn { font-size: 12.5px; }
+.hs-dy-recording { padding: 6px 10px; border-radius: 10px; background: #FFFFFF; font: 700 13px/1 var(--hs-font); font-variant-numeric: tabular-nums; }
+.hs-dy-dot { width: 10px; height: 10px; border-radius: 50%; background: #C8412B; }
+.hs-dy-level { flex: 1; height: 6px; border-radius: 3px; overflow: hidden; background: var(--hs-soft); }
+.hs-dy-level i { display: block; width: 0; height: 100%; background: var(--hs-petrol); }
+.hs-dy-who { display: flex; flex-direction: column; gap: 5px; }
+.hs-dy-who label { font-size: 12px; font-weight: 650; color: var(--hs-muted); }
+.hs-dy-who .hs-hint { margin: 0; font-size: 12px; }
+.hs-dy-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.hs-dy-chips:empty { display: none; }
+.hs-dy-chip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 3px 2px 10px; border-radius: 999px; background: #FFFFFF; border: 1px solid var(--hs-dy-line); font: 700 12.5px/1.4 var(--hs-font); color: var(--hs-dy); overflow-wrap: anywhere; }
+.hs-dy-chip button { width: 24px; height: 24px; border: 0; border-radius: 50%; background: none; color: inherit; font-size: 15px; line-height: 1; cursor: pointer; }
+.hs-dy-chip button:hover { background: var(--hs-dy-soft); }
+.hs-dy-save { margin: 0; }
+.hs-dy-media { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.hs-dy-media .hs-row { margin: 0; }
+
+/* Allegati: i fatti. Fondo bianco e carattere dell'interfaccia; le parole di chi scrive sono in graziato. */
+.hs-dy-att { margin: 0 0 8px; padding: 9px 11px; border-radius: 10px; background: #FFFFFF; border: 1px solid rgba(30, 96, 120, .16); font-size: 12.5px; line-height: 1.45; }
+.hs-dy-composer .hs-dy-att { margin: 0; }
+.hs-dy-att-head { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; color: var(--hs-muted); }
+.hs-dy-att-head b { flex-shrink: 0; color: var(--hs-petrol); font-weight: 800; }
+.hs-dy-att-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hs-dy-att-head .hs-mini { width: 22px; height: 22px; margin: -3px -5px -3px auto; align-self: center; }
+:is(.hs-dy-att, .hs-dy-sheet-facts) blockquote { margin: 0; font: italic 400 14px/1.5 'Source Serif 4', Georgia, serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hs-dy-fact { margin: 2px 0; overflow-wrap: anywhere; }
+.hs-dy-fact span { color: var(--hs-muted); }
+.hs-dy-picker { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.hs-dy-picker button { padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(30, 96, 120, .3); background: #FFFFFF; color: var(--hs-muted); font: 700 12px/1.2 var(--hs-font); cursor: pointer; }
+.hs-dy-picker button[aria-pressed="true"] { background: var(--hs-sky); border-color: var(--hs-petrol); color: var(--hs-ink-2); }
+.hs-dy-picker button:disabled { cursor: default; opacity: .6; }
+.hs-dy-take { display: flex; align-items: flex-end; gap: 8px; margin-top: 7px; }
+.hs-dy-take-main { flex: 1; min-width: 0; }
+.hs-dy-take-name { margin: 0; font-variant-numeric: tabular-nums; }
+.hs-dy-take-name em { margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--hs-sky); color: var(--hs-ink-2); font: 700 11px/1.4 var(--hs-font); }
+.hs-dy-gone { margin-left: 6px; font-style: italic; }
+.hs-dy-play { flex-shrink: 0; width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--hs-petrol); color: #FFFFFF; cursor: pointer; }
+.hs-dy-play:hover { background: var(--hs-petrol-deep); }
+.hs-dy-play .hsw-icon { width: 16px; height: 16px; fill: currentColor; }
+.hs-dy-wave { position: relative; height: 34px; color: var(--hs-petrol); }
+.hs-dy-wave svg { display: block; width: 100%; height: 100%; }
+.hs-dy-wave.playing::after { content: ''; position: absolute; top: 0; bottom: 0; left: var(--at, 0%); width: 2px; background: var(--hs-dy); }
+.hs-dy-tick { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--hs-amber); }
+.hs-dy-tick::before { content: ''; position: absolute; top: -3px; left: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--hs-amber); }
+.hs-dy-marks { margin: 2px 0 0; color: var(--hs-muted); }
+.hs-dy-take-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; margin-top: 3px; }
+.hs-dy-mark:disabled { opacity: .55; cursor: default; }
+.hs-dy-markchip { padding: 3px 7px; border: 0; border-radius: 999px; background: var(--hs-amber-soft, #FFF4DB); color: #6B4300; font: 700 11.5px/1.3 var(--hs-font); font-variant-numeric: tabular-nums; cursor: pointer; }
+/* «Con domande»: una scheda di lavoro, non un foglio. Intestazione piena, passi numerati, righe su cui
+   rispondere. Il foglio libero è un cartoncino con un campo solo: si distinguono anche da lontano. */
+.hs-dy-composer.sheet { gap: 12px; padding: 0; background: none; }
+.hs-dy-sheet { overflow: hidden; border: 1.5px solid var(--hs-dy); border-radius: 14px; background: #FFFFFF; }
+.hs-dy-sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 10px 8px 12px 14px; background: var(--hs-dy); }
+.hs-dy-sheet-head p { margin: 0 0 1px; font: 600 12px/1.35 var(--hs-font); color: #F9DCE8; }
+.hs-dy-sheet-head h3 { margin: 0; font: 900 19px/1.15 var(--hs-font); letter-spacing: -.025em; color: #FFFFFF; }
+.hs-diary .hs-dy-sheet-head .hs-mini { flex-shrink: 0; color: #FFFFFF; }
+.hs-diary .hs-dy-sheet-head .hs-mini:hover { color: var(--hs-dy); background: #FFFFFF; }
+.hs-dy-sheet-facts { max-height: 190px; overflow-y: auto; padding: 10px 14px; background: var(--hs-dy-soft); border-bottom: 1px solid var(--hs-dy-line); font-size: 12.5px; line-height: 1.45; }
+.hs-dy-sheet-facts .hs-dy-att-head:last-child { margin: 0; }
+.hs-dy-sheet-appunto .hs-dy-att-head span { font: 600 15px/1.35 'Source Serif 4', Georgia, serif; color: var(--hs-ink); }
+.hs-dy-from[hidden] { display: none; }
+.hs-dy-from p { margin: 0 0 6px; color: var(--hs-muted); }
+.hs-dy-from .btn { max-width: 100%; margin: 0 6px 4px 0; font-size: 12.5px; }
+.hs-dy-steps { margin: 0; padding: 0 14px 16px; list-style: none; counter-reset: passo; }
+.hs-dy-step { padding: 14px 0 0; counter-increment: passo; }
+.hs-dy-step-head { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font: 800 12.5px/1.2 var(--hs-font); color: var(--hs-dy); }
+.hs-dy-step-head::before { content: counter(passo, decimal-leading-zero); padding: 4px 6px; border-radius: 6px; background: var(--hs-dy); color: #FFFFFF; font: 800 12px/1 var(--hs-font); font-variant-numeric: tabular-nums; }
+.hs-dy-step-q { display: block; margin: 0 0 7px; font: 700 14.5px/1.35 var(--hs-font); color: var(--hs-ink); }
+.hs-dy-composer .hs-dy-step textarea { display: block; min-height: 58px; padding: 0 3px; border: 0; border-radius: 3px; background: linear-gradient(transparent 28px, #BE7093 28px) 0 -3px / 100% 29px local; font: 400 15.5px/29px 'Source Serif 4', Georgia, serif; field-sizing: content; }
+@supports (field-sizing: content) { .hs-dy-composer .hs-dy-step textarea { resize: none; } }
+.hs-dy-composer .hs-dy-step textarea:focus-visible { outline-offset: 2px; }
+.hs-dy-step .hs-dy-picker { align-items: center; margin: 6px 0; }
+.hs-dy-step .hs-dy-picker > span { margin-right: 4px; font-size: 12.5px; color: var(--hs-muted); }
+.hs-dy-step .hs-dy-picker.pick button[aria-pressed="true"] { background: var(--hs-dy); border-color: var(--hs-dy); color: #FFFFFF; }
+/* Risposte in una traccia salvata, e invito accanto a ciò che è appena successo. */
+.hs-dy-q { margin: 8px 0 0; font: 700 12.5px/1.35 var(--hs-font); color: var(--hs-dy); }
+.hs-dy-att .hs-dy-text { margin: 2px 0 4px; font-size: 14.5px; }
+.hs-dy-page .hs-dy-att .hs-dy-text { font-size: 17px; }
+.hs-dy-invite { margin: 10px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--hs-dy-soft); border: 1px solid var(--hs-dy-line); }
+.hs-dy-invite p { margin: 0 0 6px; font: 700 13.5px/1.35 var(--hs-font); color: var(--hs-dy); }
+.hs-dy-invite .hs-row { margin: 0; align-items: center; }
+.hs-console-msgs .hs-dy-invite { flex: 1 1 100%; margin: 4px 0 0; }
+.hs-dy-mode { display: flex; gap: 2px; margin: 0 0 12px; padding: 3px; border-radius: 999px; background: var(--hs-soft); }
+.hs-dy-mode button { flex: 1; padding: 6px 10px; border: 0; border-radius: 999px; background: none; color: var(--hs-muted); font: 700 12.5px/1.2 var(--hs-font); cursor: pointer; }
+.hs-dy-mode button[aria-pressed="true"] { background: #FFFFFF; color: var(--hs-dy); box-shadow: 0 1px 4px rgba(16, 47, 58, .16); }
+.hs-dy-story { display: flex; gap: 3px; margin: 4px 0 6px; }
+.hs-dy-story span { flex-basis: 0; min-width: 18px; padding: 5px 0; border-radius: 5px; background: var(--hs-petrol); color: #FFFFFF; font: 800 11.5px/1 var(--hs-font); text-align: center; }
+.hs-dy-story .todo { background: none; border: 1px dashed var(--hs-slate); color: var(--hs-muted); }
+
+.hs-dy-list { list-style: none; margin: 0; padding: 0; }
+.hs-dy-entry { padding: 14px 0 10px; border-top: 1px solid var(--hs-dy-line); outline: none; }
+.hs-dy-entry:focus-visible { outline: 2px solid var(--hs-dy) !important; outline-offset: 4px; border-radius: 4px; }
+.hs-dy-date { margin: 0; font-size: 12px; color: var(--hs-muted); }
+.hs-dy-authors { margin: 1px 0 6px; font: 800 13.5px/1.35 var(--hs-font); color: var(--hs-dy); overflow-wrap: anywhere; }
+.hs-dy-text { margin: 4px 0 10px; font: 400 15.5px/1.55 'Source Serif 4', Georgia, serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hs-dy-img { display: block; max-width: 100%; height: auto; max-height: 420px; width: auto; margin: 0 0 8px; border-radius: 10px; }
+.hs-dy-media .hs-dy-img { max-height: 180px; margin: 0; }
+.hs-dy-voice { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 0 8px; font: 700 12px/1 var(--hs-font); color: var(--hs-muted); font-variant-numeric: tabular-nums; }
+.hs-dy-voice audio { flex: 1; min-width: 0; height: 38px; }
+.hs-dy-later { margin: 0 0 8px 10px; padding-left: 10px; border-left: 2px dashed var(--hs-dy-line); }
+.hs-dy-later .hs-dy-text { margin-bottom: 4px; }
+.hs-dy-later-form .hs-row { margin: 8px 0 0; }
+.hs-dy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.hs-dy-actions .hs-mini { margin-left: auto; }
+.hs-dy-empty { margin: 4px 0 14px; font-size: 13px; color: var(--hs-muted); }
+.hs-dy-undo { margin: 0 0 12px; padding: 8px 10px; border-radius: 9px; background: var(--hs-soft); font-size: 13px; }
+.hs-dy-foot { margin: 16px 0 0; }
+
+.hs-dy-reader .modal-content { width: min(760px, 94vw); max-width: none; }
+.hs-dy-page { max-height: min(66vh, 640px); overflow-y: auto; outline: none !important; color: var(--hs-ink); }
+.hs-dy-page h4 { margin: 2px 0 12px; font: 900 21px/1.2 var(--hs-font); letter-spacing: -.02em; color: var(--hs-dy); }
+.hs-dy-page .hs-dy-text { font-size: 19px; line-height: 1.6; }
+.hs-dy-page .hs-dy-wave { height: 52px; }
+.hs-dy-nav { justify-content: center; align-items: center; gap: 8px; }
+.hs-dy-count { min-width: 70px; text-align: center; font: 700 13px/1 var(--hs-font); font-variant-numeric: tabular-nums; }
+#hsDiarySettings .hs-hint { margin: 0; }
+.hs-exp-diary { align-items: flex-start; margin: 10px 0; }
+.hs-exp-diary small { display: block; }

@@ -16,7 +16,9 @@ export const S = {
   resolved: { brani: [], orphans: [], free: [], freeWords: 0, text: '', marks: [], notes: [] },
   // ancoraggi: testo di riferimento, ultima selezione, istantanee per annulla/ripeti
   track: { docId: null, base: '', hint: null, snaps: new Map() },
+  opening: null,         // documento aperto che aspetta il suo progetto (vedi trackOpen)
   lastSel: null,         // ultima selezione nel foglio (posizioni nel testo lineare)
+  panelUsed: false,      // da quando c'è il progetto, nel pannello si è già aperto qualcosa a mano
   view: 'scrittura',
   catalog: { samples: [] },
   userSamples: [],
@@ -32,7 +34,11 @@ export const S = {
   knownOrphans: new Set(),
   ops: { undo: [], redo: [] }, // operazioni sulla segmentazione (annulla/ripeti, anche con Ctrl+Z)
   ghosts: {},            // intervalli delle operazioni annullabili, seguiti anch'essi durante la scrittura
-  pendingAudioDelete: [], // audio di registrazioni eliminate: si cancella lasciando il documento
+  // Audio di registrazioni eliminate che «Annulla» può ancora recuperare: si cancella lasciando il
+  // documento o, se la pagina si chiude prima, alla riapertura. L'elenco sta nel progetto, così si
+  // salva insieme alla modifica che ha tolto le registrazioni (anche con Annulla e Ripeti).
+  get pendingAudioDelete() { return S.project ? (S.project.pendingAudioDelete = S.project.pendingAudioDelete || []) : []; },
+  set pendingAudioDelete(ids) { if (S.project) S.project.pendingAudioDelete = ids; },
   // registrazione
   selected: null,
   recorder: null,
@@ -47,7 +53,9 @@ export const S = {
 };
 
 /** Collegamenti fra moduli, impostati da studio.js. */
-export const hooks = { refresh() {}, setView() {}, renderScore() {}, drawMargin() {}, renderNotes() {}, drawNotes() {}, followNotes() {} };
+export const hooks = { refresh() {}, setView() {}, renderScore() {}, drawMargin() {}, renderNotes() {}, drawNotes() {}, followNotes() {},
+  // Diario (diary.js): accanto a ciò che si ha davanti, mai mentre si registra.
+  diaryLink: () => null, diaryInvite: () => null, diaryStory: () => null, diaryMoment() {}, chooseTake() {}, diaryCites: () => false, diaryBusy: () => false, diaryQuiet() {}, renderDiary() {} };
 
 // ------------------------------------------------------------------ utilità DOM
 export const $ = s => document.querySelector(s);
@@ -238,31 +246,98 @@ export const editorKey = () => htmlKey(core.editorEl ? core.editorEl.innerHTML :
  */
 function mirrorAnchors() {
   if (!S.project || !S.track.docId || S.project.docId !== S.track.docId) return;
+  writeMirror(S.track.docId, S.track.base, S.project.anchors);
+}
+function writeMirror(docId, text, anchors) {
   try {
     const a = {};
-    for (const [id, x] of Object.entries(S.project.anchors || {})) a[id] = [x.s, x.e, x.v || 0];
-    if (!Object.keys(a).length && !localStorage.getItem(ANCHOR_MIRROR + S.track.docId)) return;
-    localStorage.setItem(ANCHOR_MIRROR + S.track.docId, JSON.stringify({ fp: AN.fingerprint(S.track.base), a }));
+    for (const [id, x] of Object.entries(anchors || {})) a[id] = [x.s, x.e, x.v || 0, x.kind || 0];
+    if (!Object.keys(a).length && !localStorage.getItem(ANCHOR_MIRROR + docId)) return;
+    localStorage.setItem(ANCHOR_MIRROR + docId, JSON.stringify({ fp: AN.fingerprint(text), a }));
   } catch (e) { /* solo una protezione in più */ }
+}
+/**
+ * Progetto appena creato per il documento aperto (un esempio, un file .vove): la copia c'è da subito,
+ * così segue anche ciò che si scrive prima che il progetto sia salvato e caricato.
+ */
+export function mirrorNew(project) {
+  const { text } = textModel();
+  if (!project.anchorText || project.anchorText.fp === AN.fingerprint(text)) writeMirror(project.docId, text, project.anchors);
 }
 export function readMirror(docId) {
   try { return JSON.parse(localStorage.getItem(ANCHOR_MIRROR + docId) || 'null'); } catch (e) { return null; }
 }
 export function dropMirror(docId) { try { localStorage.removeItem(ANCHOR_MIRROR + docId); } catch (e) { /* niente */ } }
 
-function snapshot() {
-  const snaps = S.track.snaps;
-  const k = editorKey();
+function snapshot(snaps = S.track.snaps, k = editorKey(), anchors = S.project && S.project.anchors) {
   snaps.delete(k);
-  snaps.set(k, cloneAnchors(S.project && S.project.anchors));
+  snaps.set(k, cloneAnchors(anchors));
   if (snaps.size > SNAP_LIMIT) snaps.delete(snaps.keys().next().value);
 }
 
-/** Riparte dal testo attuale (apertura del documento, dopo una conversione). */
+// ---- dal testo che compare al progetto che arriva
+// Il testo di un documento si vede, e si può scrivere, prima che il suo progetto arrivi da IndexedDB:
+// su un computer lento passa anche un secondo. Gli intervalli del progetto valgono per il testo
+// dell'apertura: lo si tiene, si annota ogni modifica e all'arrivo gli intervalli la ripercorrono
+// (attachAnchors), come se il progetto ci fosse sempre stato. Fino ad allora S.project manca, o è
+// ancora quello del documento di prima, e non segue questo testo.
+
+/**
+ * Un documento si è aperto. L'avviso può arrivare due volte per la stessa apertura: la seconda non riparte da
+ * capo. Se il progetto in memoria è ancora il suo e segue il testo non si aspetta nulla: succede a chi, mentre
+ * si apre un file .vove, torna al documento di prima.
+ */
+export function trackOpen() {
+  if (waiting() || !core.editorEl) return;
+  const docId = core.docs.currentId;
+  if (S.project && S.project.docId === docId && S.track.docId === docId) { S.opening = null; return; }
+  const { text } = textModel();
+  S.opening = { docId, text, key: editorKey(), mirror: readMirror(docId), base: text, steps: [], snaps: new Map() };
+}
+/** Il progetto in memoria smette di seguire il foglio: da qui il documento aperto aspetta il suo. */
+export function trackStop() {
+  S.track = { docId: null, base: '', hint: null, snaps: new Map() };
+  trackOpen();
+}
+/** Il documento aperto aspetta ancora il suo progetto? */
+export const waiting = () => !!S.opening && S.opening.docId === core.docs.currentId;
+
+/** Una modifica del testo mentre si aspetta il progetto. */
+function noteEarly(replaced) {
+  const o = S.opening, { text } = textModel(), hint = replaced ? null : S.track.hint;
+  S.track.hint = null;
+  const ch = AN.diffText(o.base, text, hint);
+  if (ch) followMirror(o.docId, o.base, text, ch);
+  o.base = text;
+  o.steps.push({ ch, key: editorKey(), replaced });
+}
+/**
+ * La copia sincrona segue la modifica anche senza il progetto: chi cambia documento o chiude la pagina
+ * prima che arrivi ritrova tutto alla prossima apertura. Solo se la copia valeva per il testo di prima;
+ * quelle delle versioni precedenti non dicono il tipo degli intervalli e restano come sono.
+ */
+function followMirror(docId, old, text, ch) {
+  const m = readMirror(docId);
+  if (!m || !m.a || m.fp !== AN.fingerprint(old) || Object.values(m.a).some(x => x.length < 4)) return;
+  writeMirror(docId, text, AN.mapAll(Object.fromEntries(Object.entries(m.a).map(([id, [s, e, v, kind]]) => [id, { s, e, v, kind }])), ch));
+}
+
+/** Il progetto è arrivato (o è stato convertito): da qui segue il testo attuale. */
 export function trackReset() {
-  S.track = { docId: core.docs.currentId, base: core.editorEl ? textModel().text : '', hint: null, snaps: new Map() };
+  S.track = { docId: core.docs.currentId, base: core.editorEl ? textModel().text : '', hint: null, snaps: waiting() ? S.opening.snaps : new Map() };
+  S.opening = null;
   S.lastSel = null;
+  S.panelUsed = false;
+  if (document.activeElement === core.editorEl) observeSelection(); // il cursore può essere già nel testo
   if (S.project && S.project.docId === S.track.docId) { snapshot(); mirrorAnchors(); }
+}
+/** Ricorda la selezione del foglio (S.lastSel), in posizioni del testo lineare; false se non è nel foglio o il progetto non lo segue. */
+export function observeSelection() {
+  const root = core && core.editorEl, sel = getSelection();
+  if (!root || S.track.docId !== core.docs.currentId || !sel.rangeCount || !root.contains(sel.anchorNode)) return false;
+  const o = AN.selectionOffsets(root, sel);
+  if (o) S.lastSel = { s: o.s, e: o.e, collapsed: o.collapsed || o.s === o.e };
+  return true;
 }
 
 /** Un'operazione del pannello ha cambiato gli intervalli (il testo no). */
@@ -290,6 +365,7 @@ document.addEventListener('beforeinput', e => {
 export function trackInput(replaced) {
   const root = core && core.editorEl;
   if (!root) return;
+  if (waiting()) return noteEarly(replaced);
   const docId = core.docs.currentId;
   if (S.track.docId !== docId) return; // cambio di documento: ci pensa l'apertura
   const text = textModel().text;
@@ -307,16 +383,18 @@ export function trackInput(replaced) {
   if (S.editingCue && S.editingCue._anchor) S.editingCue._anchor = AN.mapChange(S.editingCue._anchor, ch, S.editingCue._anchor.kind);
   if (S.editingNote && S.editingNote._anchor) S.editingNote._anchor = AN.mapChange(S.editingNote._anchor, ch, 'note');
   if (!project) return;
-  const snap = replaced ? S.track.snaps.get(editorKey()) : null;
-  const mapped = AN.mapAll(project.anchors || {}, ch);
-  if (snap) {
-    // Annulla/ripeti: ogni intervallo torna esattamente dov'era in quello stato
-    // del testo, se nel frattempo non è stato cambiato dal pannello (versione).
-    for (const [id, a] of Object.entries(mapped)) if (snap[id] && (snap[id].v || 0) === (a.v || 0)) mapped[id] = { ...a, s: snap[id].s, e: snap[id].e };
-  }
-  project.anchors = mapped;
+  project.anchors = moved(project.anchors, ch, replaced ? S.track.snaps.get(editorKey()) : null);
   snapshot();
   mirrorAnchors();
+}
+/**
+ * Gli intervalli dopo una modifica del testo. Annulla/ripeti (snap: gli intervalli di quello stesso stato
+ * del testo): ognuno torna esattamente dov'era, se nel frattempo non è stato cambiato dal pannello (versione).
+ */
+function moved(anchors, ch, snap) {
+  const mapped = AN.mapAll(anchors || {}, ch);
+  if (snap) for (const [id, a] of Object.entries(mapped)) if (snap[id] && (snap[id].v || 0) === (a.v || 0)) mapped[id] = { ...a, s: snap[id].s, e: snap[id].e };
+  return mapped;
 }
 
 // ------------------------------------------------------------------ brani e composizione
@@ -330,7 +408,7 @@ export function resolve() {
   if (!S.project || !root) return;
   // Durante un cambio di documento il foglio mostra già il nuovo testo mentre
   // il progetto è ancora il precedente: non confrontarli.
-  if (core.docs.currentId !== S.project.docId) return;
+  if (core.docs.currentId !== S.project.docId || waiting()) return;
   const model = textModel();
   const r = M.braniFromAnchors(model.text, S.project.anchors);
   const linked = new Set(r.brani.map(b => b.id));
@@ -373,23 +451,39 @@ export function persistSoon() {
 window.addEventListener('pagehide', () => { if (S.project && persistTimer) { clearTimeout(persistTimer); persistTimer = null; persist(S.project); } });
 
 /**
- * All'apertura del documento: gli intervalli del progetto valgono per il
- * testo attuale? (impronta). Altrimenti si usa la copia sincrona, se
- * corrisponde; altrimenti ogni intervallo viene cercato con la sua citazione.
+ * All'arrivo del progetto: prima i suoi intervalli trovano posto nel testo
+ * dell'apertura, poi seguono le modifiche fatte mentre lo si aspettava. Le
+ * istantanee di quegli stati servono ad annulla e ripeti, come sempre.
+ */
+export function attachAnchors(project) {
+  noteEarly(false); // ciò che fosse cambiato senza avviso (es. una lettera accentata in composizione)
+  const o = S.opening, out = placeAnchors(project, o.text, o.mirror);
+  snapshot(o.snaps, o.key, project.anchors);
+  for (const { ch, key, replaced } of o.steps) {
+    if (ch) project.anchors = moved(project.anchors, ch, replaced ? o.snaps.get(key) : null);
+    snapshot(o.snaps, key, project.anchors);
+  }
+  return out;
+}
+
+/**
+ * Gli intervalli del progetto valgono per questo testo? (impronta). Altrimenti
+ * si usa la copia sincrona, se corrisponde; altrimenti ogni intervallo viene
+ * cercato con la sua citazione.
  * Un intervallo non ritrovato con certezza NON viene riassociato: il brano
  * resta fra quelli senza intervallo, con i suoi materiali, e si ricollega a mano.
  * Restituisce { relocated: [...], lost: [...] }.
  */
-export function attachAnchors(project) {
-  const text = textModel().text, fp = AN.fingerprint(text);
+function placeAnchors(project, text, mirror) {
+  const fp = AN.fingerprint(text);
   const out = { relocated: [], lost: [], lostCues: [], lostNotes: [] };
   const anchors = project.anchors || {};
-  // Senza impronta (progetto appena creato da Studio, es. un esempio) le posizioni valgono come sono.
-  if (!Object.keys(anchors).length || !project.anchorText || project.anchorText.fp === fp) return out;
-  const mirror = readMirror(project.docId);
+  if (!Object.keys(anchors).length || (project.anchorText && project.anchorText.fp === fp)) return out;
   for (const [id, a] of Object.entries(anchors)) {
     const m = mirror && mirror.fp === fp && mirror.a && mirror.a[id];
     if (m) { anchors[id] = { ...a, s: m[0], e: m[1], v: m[2] ?? a.v }; continue; }
+    // Senza impronta (progetto appena creato da Studio, es. un esempio) le posizioni valgono come sono.
+    if (!project.anchorText) continue;
     const r = AN.relocate(text, a.q, a.s);
     if (r) { anchors[id] = { ...a, s: r.s, e: r.e }; out.relocated.push(id); continue; }
     delete anchors[id];

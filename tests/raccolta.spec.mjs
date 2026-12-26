@@ -3,6 +3,8 @@
 // con gli archivi .hsproject.zip precedenti.
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
+import { createHash } from 'node:crypto';
+import { toneWav } from './audio-fixtures.mjs';
 import { openApp, track, download, storedDocs, newDoc } from './helpers.mjs';
 import { openDemo, view, importVoice, exportMenu, studioState } from './studio-helpers.mjs';
 
@@ -85,6 +87,64 @@ test('progetto .vove singolo e archivio .hsproject.zip precedente si aprono allo
   await expect.poll(async () => (await storedDocs(page)).docs.length).toBe(before + 2);
   await expect(page.locator('#hsAsk')).toHaveCount(0); // un progetto singolo non chiede nulla
   expect((await studioState(page)).project.takes.length).toBe(1);
+});
+
+test('diario da Studio: foto e voce sopravvivono al riavvio e alla riesportazione, anche in raccolta', async ({ page }) => {
+  await openApp(page);
+  const file = await download(page, () => exportMenu(page, 'project'));
+  const zip = await JSZip.loadAsync(file.buffer);
+  const manifest = async z => JSON.parse(await z.file('manifest.json').async('string'));
+  const m = await manifest(zip);
+  const png = Buffer.from(await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]), 'base64');
+  const wav = toneWav(330, 1);
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  m.document.title = 'Diario di prova';
+  m.project.diary = [{ id: 'traccia', text: 'Prima lettura', authors: ['Ada'], image: { id: 'foto' }, audio: { id: 'voce' } }];
+  m.diary = [
+    { id: 'foto', kind: 'diario-immagine', file: 'diario/foto.png', mime: 'image/png', sha256: hash(png) },
+    { id: 'voce', kind: 'diario-audio', file: 'diario/voce.wav', mime: 'audio/wav', duration: 1, sha256: hash(wav) }
+  ];
+  zip.file('manifest.json', JSON.stringify(m)).file('diario/foto.png', png).file('diario/voce.wav', wav);
+  const open = async () => page.locator('#hswOpenFile').setInputFiles({
+    name: 'prova.vove', mimeType: 'application/octet-stream', buffer: await zip.generateAsync({ type: 'nodebuffer' })
+  });
+  await open();
+  await expect.poll(async () => (await studioState(page)).project?.diary?.length).toBe(1);
+  await page.reload();
+  await expect(page.locator('html.hs-studio-ready')).toBeAttached();
+  const check = async z => {
+    const saved = await manifest(z);
+    expect(saved.audio).toEqual([]);
+    expect(saved.diary).toHaveLength(2);
+    const [entry] = saved.project.diary;
+    expect(entry).toMatchObject({ text: 'Prima lettura', authors: ['Ada'] });
+    for (const [ref, bytes] of [[entry.image, png], [entry.audio, wav]]) {
+      expect(['foto', 'voce']).not.toContain(ref.id);
+      const rec = saved.diary.find(x => x.id === ref.id);
+      expect(rec.sha256).toBe(hash(bytes));
+      expect(await z.file(rec.file).async('nodebuffer')).toEqual(bytes);
+    }
+  };
+  const save = async include => {
+    await exportMenu(page, 'project');
+    await expect(page.locator('#hsExpDiary')).toBeChecked();
+    if (!include) await page.locator('#hsExpDiary').uncheck();
+    const out = await download(page, () => page.locator('#hsAskOk').click());
+    return JSZip.loadAsync(out.buffer);
+  };
+  const bare = await save(false);
+  expect((await manifest(bare)).project.diary).toEqual([]);
+  expect(bare.file(/^diario\//)).toHaveLength(0);
+  await check(await save(true));
+  const collection = await exportCollection(page, { title: 'Prova' });
+  const outer = await JSZip.loadAsync(collection.buffer);
+  const project = (await manifest(outer)).projects.find(p => p.title === m.document.title);
+  await check(await JSZip.loadAsync(await outer.file(project.file).async('nodebuffer')));
+  const before = (await storedDocs(page)).docs.length;
+  zip.file('diario/voce.wav', 'danneggiata');
+  await open();
+  await expect(page.locator('.toast, .notification, [role=alert]').filter({ hasText: 'diario/voce.wav' }).first()).toBeVisible();
+  expect((await storedDocs(page)).docs).toHaveLength(before);
 });
 
 test('raccolta danneggiata: i progetti integri si aprono, quello danneggiato no e lo si dice', async ({ page }) => {

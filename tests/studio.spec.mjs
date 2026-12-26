@@ -239,7 +239,7 @@ test.describe('Studio', () => {
     s = await state(page);
     expect(s.project.takes.length).toBe(2);
     await page.reload();
-    await page.locator('#hsNav [data-view=registrazione]').click();
+    await view(page, 'registrazione');
     await page.locator('.hs-rec-item').first().click();
     await expect(page.locator('.hs-take')).toHaveCount(2);
   });

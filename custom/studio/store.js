@@ -4,6 +4,7 @@ import { uiText } from './i18n.js';
 // Due archivi separati dai documenti del Writer (che restano in localStorage):
 //   projects  { docId, ...progetto }   metadati della partitura e delle take
 //   audio     { id, blob, mime, duration, name, kind, created, docId }
+//             (anche immagini e note a voce del diario: kind «diario-…»)
 // Ogni scrittura si considera riuscita solo a transazione completata: in caso
 // di errore (spazio esaurito, archivio bloccato) l'eccezione arriva al
 // chiamante, che non mostra conferme.
@@ -33,25 +34,59 @@ function open() {
   return dbPromise;
 }
 
-function tx(store, mode, fn) {
+function tx(store, mode, fn, extra = []) {
   return open().then(db => new Promise((resolve, reject) => {
-    const t = db.transaction(store, mode);
+    const t = db.transaction(extra.length ? [store, ...extra] : store, mode);
     let result;
     t.oncomplete = () => resolve(result);
     t.onerror = () => reject(t.error || new Error(uiText('scrittura non riuscita')));
     t.onabort = () => reject(t.error || new Error(uiText('scrittura annullata (spazio esaurito?)')));
-    const r = fn(t.objectStore(store));
-    if (r && 'onsuccess' in r) r.onsuccess = () => { result = r.result; };
+    try {
+      const r = fn(t.objectStore(store));
+      if (r && 'onsuccess' in r) r.onsuccess = () => { result = r.result; };
+    } catch (e) {
+      t.abort();
+      reject(e);
+    }
   }));
 }
 
 export const getProject = docId => tx('projects', 'readonly', s => s.get(docId));
-export const putProject = project => tx('projects', 'readwrite', s => s.put({ ...project, modified: Date.now() }));
+// Anche durante Annulla la traccia e i suoi allegati devono tornare insieme.
+export const putProject = (project, files = []) => tx('projects', 'readwrite', s => {
+  for (const file of files) s.transaction.objectStore('audio').put(file);
+  return s.put({ ...project, modified: Date.now() });
+}, files.length ? ['audio'] : []);
 export const listProjects = () => tx('projects', 'readonly', s => s.getAll());
 export const getAudio = id => tx('audio', 'readonly', s => s.get(id));
 export const putAudio = rec => tx('audio', 'readwrite', s => s.put(rec));
 export const listAudio = () => tx('audio', 'readonly', s => s.getAll());
 export const deleteAudio = id => tx('audio', 'readwrite', s => s.delete(id));
+
+/**
+ * Immagini e note a voce del diario che nessuna traccia cita più (traccia eliminata, poi pagina
+ * chiusa prima di lasciare il documento): chi le ha eliminate non deve ritrovarsele nel browser.
+ * Solo i file del diario di questo documento; quelli appena scritti si lasciano, un'altra scheda
+ * potrebbe non aver ancora salvato la traccia che li cita.
+ */
+export function pruneDiary(docId) {
+  // Se un'altra scheda può ancora annullare, si rimanda alla prossima apertura.
+  // Rileggere nella stessa transazione evita di cancellare un allegato appena ripristinato.
+  const prune = () => tx('projects', 'readwrite', projects => {
+    const audio = projects.transaction.objectStore('audio');
+    projects.get(docId).onsuccess = ({ target: { result: p } }) => {
+      if (!p) return;
+      const keep = new Set((p.diary || []).flatMap(e => [e.image?.id, e.audio?.id]));
+      audio.index('docId').openCursor(docId).onsuccess = e => {
+        const c = e.target.result;
+        if (!c) return;
+        if (/^diario-/.test(c.value.kind || '') && !keep.has(c.value.id) && c.value.created < Date.now() - 60000) c.delete();
+        c.continue();
+      };
+    };
+  }, ['audio']);
+  return navigator.locks ? navigator.locks.request(docLock(docId), { ifAvailable: true }, lock => lock && prune()) : prune();
+}
 
 export async function deleteProject(docId) {
   const audio = await tx('audio', 'readonly', s => s.index('docId').getAllKeys(docId));
@@ -63,6 +98,39 @@ export async function deleteProject(docId) {
   }));
 }
 
+// ------------------------------------------------------------------ eliminazioni in sospeso
+// L'audio eliminato dalla persona resta finché si può annullare, cioè finché il suo documento è
+// aperto (elenco in project.pendingAudioDelete). Lo stesso documento può essere aperto in un'altra
+// scheda, che può ancora annullare: ogni scheda tiene un blocco condiviso (Web Locks) sul documento
+// che ha aperto, e chi cancella ne chiede uno esclusivo, cioè aspetta che nessuna lo tenga più.
+const docLock = docId => 'hs-doc:' + docId;
+let leave = () => {};
+export function holdDoc(docId) {
+  leave();
+  const left = new Promise(resolve => { leave = resolve; });
+  if (navigator.locks) navigator.locks.request(docLock(docId), { mode: 'shared' }, () => left).catch(() => {});
+}
+export const leaveDoc = () => leave();
+export const whenClosed = (docId, fn) => (navigator.locks ? navigator.locks.request(docLock(docId), fn) : fn());
+
+/**
+ * Cancella i file indicati e li toglie dall'elenco del progetto salvato, in un solo passo. Restano
+ * quelli che il progetto salvato cita ancora in qualunque punto (delle modifiche di montaggio non si
+ * tiene conto: ricordano solo su quale registrazione è stata disegnata una curva) e quelli che non
+ * appartengono al documento, come i suoni della Biblioteca.
+ */
+export const purgeAudio = (docId, ids) => open().then(db => new Promise((resolve, reject) => {
+  const t = db.transaction(['projects', 'audio'], 'readwrite');
+  const projects = t.objectStore('projects'), audio = t.objectStore('audio');
+  projects.get(docId).onsuccess = ({ target: { result: p } }) => {
+    const text = p ? JSON.stringify({ ...p, edits: {}, pendingAudioDelete: [] }) : '';
+    const cited = id => text.includes(`"${id}"`) || text.includes(`"audio:${id}"`);
+    audio.index('docId').getAllKeys(docId).onsuccess = e => { for (const id of e.target.result) if (ids.includes(id) && !cited(id)) audio.delete(id); };
+    if (p && p.pendingAudioDelete) projects.put({ ...p, pendingAudioDelete: p.pendingAudioDelete.filter(id => !ids.includes(id)) });
+  };
+  t.oncomplete = () => resolve(); t.onerror = () => reject(t.error); t.onabort = () => reject(t.error);
+}));
+
 export async function clearAll() {
   await open().then(db => new Promise((resolve, reject) => {
     const t = db.transaction(['projects', 'audio'], 'readwrite');
@@ -73,8 +141,9 @@ export async function clearAll() {
 
 export async function usage() {
   const audio = await listAudio();
-  const bytes = audio.reduce((s, a) => s + (a.blob ? a.blob.size : 0), 0);
-  return { recordings: audio.length, bytes };
+  const sounds = audio.filter(a => !a.kind?.startsWith('diario-'));
+  const bytes = sounds.reduce((s, a) => s + (a.blob ? a.blob.size : 0), 0);
+  return { recordings: sounds.length, diary: audio.length - sounds.length, bytes };
 }
 
 /** Chiede al browser di non sfrattare i dati (nessuna richiesta all'utente in Chrome). */

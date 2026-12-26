@@ -225,32 +225,37 @@ export async function storeRecovered(file, m, sha) {
 const refersTo = (p, id) => (p.cues || []).some(c => c.sample === id) || (p.freeClips || []).some(f => f.source === 'sample:' + id);
 /**
  * Dove è usato un materiale: progetti locali (indicazioni e clip) e, per il
- * progetto aperto, annulla/ripeti della sessione. Se la lettura non riesce,
- * il conteggio non è affidabile (reliable: false) e nulla verrà cancellato.
+ * progetto aperto, l'indicazione che si sta scrivendo e annulla/ripeti della
+ * sessione, sia del Montaggio sia della Partitura (held: operate in score.js).
+ * Se la lettura non riesce, il conteggio non è affidabile (reliable: false) e
+ * nulla verrà cancellato.
  */
 export async function usageOf(id) {
   try {
     const projects = (await store.listProjects()).map(p => (S.project && p.docId === S.project.docId ? S.project : p));
     if (S.project && !projects.some(p => p.docId === S.project.docId)) projects.push(S.project);
     const used = projects.filter(p => refersTo(p, id));
-    const history = !!S.montage && [...(S.montage.undo || []), ...(S.montage.redo || [])].some(j => j.includes('"' + id + '"') || j.includes('sample:' + id));
+    const draft = !!S.editingCue && S.editingCue.sample === id;
+    const history = [...S.montage.undo, ...S.montage.redo].flatMap(s => [s.from, s.to]).some(j => j.includes('"' + id + '"') || j.includes('sample:' + id))
+      || [...S.ops.undo, ...S.ops.redo].flatMap(op => op.held).some(p => refersTo(p, id));
     const docs = (core && core.docs && core.docs.list) ? core.docs.list : [];
-    return { reliable: true, projects: used.length, names: used.map(p => ((docs.find ? docs.find(d => d.id === p.docId) : null) || {}).title).filter(Boolean), history };
-  } catch (e) { return { reliable: false, projects: 0, names: [], history: false }; }
+    return { reliable: true, projects: used.length, names: used.map(p => ((docs.find ? docs.find(d => d.id === p.docId) : null) || {}).title).filter(Boolean), draft, history };
+  } catch (e) { return { reliable: false, projects: 0, names: [], draft: false, history: false }; }
 }
 
 /**
  * Elimina un suono proprio dalla biblioteca. Se è usato (in un progetto locale,
- * nella cronologia di annulla/ripeti, o se non si può verificare) viene solo
- * tolto dall'elenco: i dati restano per i progetti che lo usano. Altrimenti,
- * dopo conferma, il file viene cancellato da questo browser.
+ * nell'indicazione che si sta scrivendo, nella cronologia di annulla/ripeti, o se
+ * non si può verificare) viene solo tolto dall'elenco: i dati restano per i
+ * progetti che lo usano. Altrimenti, dopo conferma, il file viene cancellato da
+ * questo browser.
  */
 export async function removeUserSample(id) {
   const s = (S.userSamples || []).find(x => x.id === id);
   if (!s) return null;
   const u = await usageOf(id);
-  if (!u.reliable || u.projects || u.history) {
-    const where = !u.reliable ? uiText('Non è stato possibile verificare dove è usato') : u.projects ? uiText`Questo suono è utilizzato in ${u.projects === 1 ? uiText('1 progetto') : u.projects + uiText(' progetti')}${u.names.length ? ` (${u.names.join(', ')})` : ''}` : uiText('Questo suono compare nella cronologia di annulla/ripeti del montaggio');
+  if (!u.reliable || u.projects || u.draft || u.history) {
+    const where = !u.reliable ? uiText('Non è stato possibile verificare dove è usato') : u.projects ? uiText`Questo suono è utilizzato in ${u.projects === 1 ? uiText('1 progetto') : u.projects + uiText(' progetti')}${u.names.length ? ` (${u.names.join(', ')})` : ''}` : u.draft ? uiText('Questo suono è scelto nell\'indicazione che stai scrivendo') : uiText('Questo suono compare nella cronologia di annulla/ripeti della Partitura o del Montaggio');
     const ok = await ask({ title: uiText`Rimuovere «${s.title}» dalla Biblioteca?`, text: uiText`${where}. Puoi rimuoverlo dalla Biblioteca, ma verrà conservato nei progetti che lo utilizzano: le clip continueranno a suonare. Potrai rimetterlo nella Biblioteca da «Suoni tuoi».`, ok: uiText('Rimuovi dalla Biblioteca') });
     if (!ok) return null;
     await updateUserSample(id, { hidden: true });

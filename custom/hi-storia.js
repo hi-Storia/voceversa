@@ -192,6 +192,12 @@
       this.data = { ...this.defaults };
       return orig.apply(this, arguments);
     });
+    // «Ripristina le impostazioni» vale anche per quelle aggiunte da Studio nello stesso pannello.
+    wrap(Settings.prototype, 'Settings', 'reset', orig => function () {
+      const r = orig.apply(this, arguments);
+      emit('hsw:settingsreset', {});
+      return r;
+    });
   } else problem(uiText('Classe Settings non trovata'));
 
   // 2.2 Documenti: titolo predefinito e documento di benvenuto nella lingua scelta.
@@ -216,9 +222,9 @@
   if (has('DocumentStore')) {
     wrap(DocumentStore.prototype, 'DocumentStore', 'create', orig => function (title, html) {
       if (title === UPSTREAM_WELCOME_TITLE) { title = WELCOME_TITLE; html = WELCOME_HTML; }
-      // "Elimina tutti i documenti" svuota l'elenco e crea un documento vuoto.
-      if (this.docs.length === 0 && this._hswLoaded) emit('hsw:alldeleted', {});
-      this._hswLoaded = true;
+      // «Elimina tutti i documenti» svuota l'elenco e ne crea uno vuoto senza toccare `currentId`: così si
+      // distingue dalla prima apertura, dall'ultimo documento eliminato e da un backup senza documenti.
+      if (!this.docs.length && this.currentId) emit('hsw:alldeleted', {});
       const d = orig.call(this, title || UNTITLED, html);
       // Ogni cambio del documento corrente viene segnalato (anche "Nuovo",
       // che nel core non passa da loadCurrentDoc).
@@ -273,16 +279,26 @@
       return r;
     });
     // Il core porta il fuoco sul foglio con dei timer (700 ms dopo l'avvio,
-    // 100 ms dopo un cambio di documento). Se nel frattempo l'utente sta
-    // scrivendo in un altro campo (titolo, ricerca, moduli di Studio), le
-    // lettere finirebbero nel documento: in quel caso il fuoco non si sposta.
+    // 100 ms dopo un cambio di documento) e mette il cursore in fondo al testo:
+    // serve a chi apre e comincia a scrivere. Ma se la persona l'ha già messo nel
+    // testo, resta dov'è: altrimenti le lettere che sta scrivendo finirebbero in
+    // fondo al documento.
+    let placed = false;
+    const inText = e => { const text = editor && editor.editorEl; if (text && text.contains(e.target)) placed = true; };
+    for (const type of ['pointerdown', 'keydown', 'beforeinput']) document.addEventListener(type, inText, true);
+    document.addEventListener('hsw:doc', () => { placed = false; }); // un altro testo (ogni timer del core è seguito da questo avviso)
+    // Lo stesso se l'utente sta scrivendo in un altro campo (titolo, ricerca,
+    // moduli di Studio): le lettere finirebbero nel documento.
     wrap(Editor.prototype, 'Editor', 'focus', orig => function () {
+      if (placed) return;
       const a = document.activeElement;
       const typingElsewhere = a && a !== document.body && a !== this.editorEl &&
         (a.matches('input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), textarea, select') ||
          (a.isContentEditable && !(this.editorEl && this.editorEl.contains(a))));
       if (typingElsewhere) return;
-      return orig.apply(this, arguments);
+      const r = orig.apply(this, arguments);
+      emit('hsw:caret', {}); // questo cursore non l'ha messo la persona: chi lo segue (la Partitura) deve saperlo
+      return r;
     });
     // Annulla/ripeti e cambio di documento sostituiscono il contenuto tramite
     // il setter "value", senza passare da _onInput.
@@ -1472,7 +1488,7 @@
     const canInstall = !!(ui && ui.installPromptEvent);
     const item = (label, ic, run, extra = {}) => ({ label, icon: ic, run, ...extra });
     const groups = [
-      [item(uiText('Impostazioni'), 'settings', () => openSettingsAt(), { attrs: { id: 'hswMenuSettings' }, hint: uiText('Suoni, scrittura, dati') }),
+      [item(uiText('Impostazioni'), 'settings', () => openSettingsAt(), { attrs: { id: 'hswMenuSettings' }, hint: uiText('Suoni, scrittura, diario, dati') }),
         item(uiText('Aspetto e visualizzazione'), 'palette', () => openSettingsAt('#themeGrid'), { attrs: { id: 'hswMenuLook' }, hint: uiText('Tema del foglio, carattere, dimensioni') }),
         item(uiText('Statistiche di scrittura'), 'stats', () => $('#statsBtn').click(), { attrs: { id: 'hswMenuStats' }, disabled: view !== 'scrittura' && uiText('Disponibili in Scrittura') }),
         item(uiText('Nascondi le barre'), 'hide', () => $('#hideHeaderBtn').click(), { attrs: { id: 'hswMenuHide' }, hint: uiText('Solo il foglio; si riaprono dalla freccia in alto'), disabled: view !== 'scrittura' && uiText('Disponibile in Scrittura') }),

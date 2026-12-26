@@ -4,18 +4,21 @@ import { uiText } from './i18n.js';
 // Usa solo l'adattatore window.HSW.core e gli eventi hsw:* esposti da
 // custom/hi-storia.js: nessun accesso diretto alle classi di Typewriter.
 // Moduli: shared (stato e dati) · score (partitura) · record (registrazione)
-// · montage (montaggio) · library (biblioteca) · mp3 (esportazione MP3).
+// · montage (montaggio) · library (biblioteca) · mp3 (esportazione MP3)
+// · diary (diario di lavoro).
 
-import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackInput, trackReset, attachAnchors, migrateLegacy, dropMirror } from './shared.js';
-import { renderScore, drawMargin, clearMargin, redrawMargin, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey } from './score.js';
+import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
+import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, setAsideTab } from './notes.js';
-import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript } from './record.js';
+import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
 import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
 import { openExportDialog, openCredits } from './export.js';
 import { loadUserSamples, closeLibrary, ask } from './library.js';
 import { exportProject, readProject, exportCollection, inspectArchive, EXTENSION } from './archive.js';
+import { buildDiary, refreshDiary as renderDiary, leaveDiaryDoc, stopVoice, quiet as diaryQuiet, diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryDirty, diaryCount, diaryLabel } from './diary.js';
 
-Object.assign(hooks, { renderNotes, drawNotes, followNotes, updateStatusInfo, refresh, setView, renderScore, drawMargin, sampleById, allSamples, createDemo, openScore, exportProjectFile, printScore, openCredits, onSamplesChanged });
+Object.assign(hooks, { renderNotes, drawNotes, followNotes, updateStatusInfo, refresh, setView, renderScore, drawMargin, sampleById, allSamples, createDemo, openScore, exportProjectFile, printScore, openCredits, onSamplesChanged,
+  diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryQuiet, renderDiary, chooseTake });
 /** Titoli o informazioni dei materiali cambiati: si ridisegna la vista (i riferimenti non cambiano). */
 function onSamplesChanged() {
   if (S.view === 'montaggio') renderMix();
@@ -42,21 +45,63 @@ async function releaseAudio({ keepRecording = false } = {}) {
   stopPlayback();
   stopPreview();
   closeLibrary();
+  diaryQuiet();
+  if (diaryBusy()) stopVoice(); // la nota a voce resta nella sua bozza
 }
 
+/**
+ * Cancella davvero l'audio delle eliminazioni in sospeso di un progetto (S.pendingAudioDelete): si
+ * chiama quando non si possono più annullare. Decide il progetto salvato, quindi prima la coda dei
+ * salvataggi; se qualcosa non riesce l'elenco resta, e si riprova alla prossima apertura.
+ */
+function completeDeletions(p) {
+  const ids = [...((p && p.pendingAudioDelete) || [])];
+  if (!ids.length) return;
+  for (const id of ids) A.forgetBuffer('audio:' + id);
+  store.whenClosed(p.docId, async () => { await flushSaves(); await store.purgeAudio(p.docId, ids); })
+    .then(() => { p.pendingAudioDelete = p.pendingAudioDelete.filter(id => !ids.includes(id)); })
+    .catch(e => console.warn('[Studio]', e));
+}
+
+/**
+ * Registrazioni eliminate con le versioni precedenti: fino al 26/12/2026, chiudendo la pagina prima di
+ * lasciare il documento, il file restava nel browser senza essere in nessun elenco. Si cancellano
+ * quelle che il loro progetto non cita più; chiuso il conto non si cercano mai più, perché un file che
+ * perde il riferimento in seguito non è per forza una registrazione eliminata. Una scheda con la
+ * versione precedente può essere ancora aperta e riportarle con «Annulla»: ciò che è stato toccato
+ * nelle ultime 12 ore aspetta un'altra apertura.
+ */
+const OLD_AUDIO_KEY = 'hs-old-audio';
+async function purgeOldAudio() {
+  if (localStorage.getItem(OLD_AUDIO_KEY)) return;
+  const recent = time => time > Date.now() - 12 * 3600e3;
+  const [projects, audio] = await Promise.all([store.listProjects(), store.listAudio()]);
+  for (const p of projects) {
+    if (recent(p.modified)) continue;
+    const known = new Set([...p.takes.map(t => t.audio), ...(p.pendingAudioDelete || [])]);
+    const ids = audio.filter(a => a.kind === 'take' && a.docId === p.docId && !recent(a.created) && !known.has(a.id)).map(a => a.id);
+    if (ids.length) await store.purgeAudio(p.docId, ids);
+  }
+  if (!projects.some(p => recent(p.modified))) localStorage.setItem(OLD_AUDIO_KEY, 'ok');
+}
+
+let started = false; // catalogo e suoni propri caricati: senza, il progetto non si può mostrare
 async function loadDocProject() {
+  trackOpen(); // da subito, prima di ogni attesa: il testo si può già scrivere
   // Mentre Studio stesso crea un documento (archivio, esempio) il progetto
   // viene scritto prima di caricarlo: un caricamento anticipato troverebbe
   // un progetto vuoto e potrebbe salvarlo sopra quello vero.
-  if (S.adopting) return;
+  if (S.adopting || !started) return waiting() ? undefined : openNextView();
   const token = ++S.loadToken;
   const docId = core.docs.currentId;
   await releaseAudio();
+  leaveDiaryDoc();
   // Lasciando un documento: l'audio delle registrazioni eliminate (finora
   // recuperabile con «Annulla») viene cancellato davvero.
-  for (const a of S.pendingAudioDelete.splice(0)) store.deleteAudio(a).then(() => A.forgetBuffer('audio:' + a)).catch(() => {});
+  store.leaveDoc();
+  completeDeletions(S.project);
   S.ops = { undo: [], redo: [] }; S.ghosts = {}; S.splitting = null; S.scoreFocus = null; S.caretBrano = null; S.followed = null; S.formGuard = null; S.editingBase = null; S.editingNote = null; S.noteFocus = null;
-  S.track = { docId: null, base: '', hint: null, snaps: new Map() };
+  trackStop();
   let p = null;
   try { p = await store.getProject(docId); } catch (e) { console.warn('[Studio]', e); }
   // Un altro cambio di documento è arrivato nel frattempo: questa risposta è vecchia.
@@ -70,6 +115,7 @@ async function loadDocProject() {
   // anche senza progetto (es. un file .html esportato): si converte lo stesso.
   const legacy = p ? M.isLegacyProject(p) : !!(core.editorEl && core.editorEl.querySelector('[' + M.MARK + ']'));
   S.project = p ? M.upgradeProject(p) : { ...M.emptyProject(docId), _virtual: true };
+  if (p) store.pruneDiary(docId).catch(e => console.warn('[Studio]', e));
   if (legacy) {
     const r = migrateLegacy(S.project);
     if (r.brani || r.orphans.length) persist();
@@ -97,12 +143,39 @@ async function loadDocProject() {
   const empty = S.resolved.orphans.filter(id => M.materialsOf(S.project, id).total === 0 && !(S.project.brani[id] || {}).lost);
   if (empty.length) { for (const id of empty) delete S.project.brani[id]; resolve(); persist(); }
   S.knownOrphans = new Set(orphansWithMaterials().map(o => o.id));
+  // Eliminazioni rimaste in sospeso perché la pagina è stata chiusa: non si annullano più. La
+  // richiesta viene prima del blocco di questa scheda, altrimenti aspetterebbe sé stessa.
+  completeDeletions(S.project);
+  store.holdDoc(docId);
   applyScorePanel();
   refresh();
+  if (S.lastSel) followCaret(); // il cursore era già nel testo: il pannello va al suo brano
+  await openNextView();
 }
 
+let nextView = null; // vista scelta mentre si aspettava il progetto: { v, done }
+/** Il progetto c'è: si apre la vista scelta mentre lo si aspettava. */
+async function openNextView() {
+  if (!nextView) return;
+  const { v, done } = nextView;
+  nextView = null;
+  markViews();
+  if (v !== S.view) await setView(v);
+  done();
+}
+/** I pulsanti delle viste: quella aperta e quella già scelta, che si apre appena arriva il progetto. */
+function markViews() {
+  for (const b of document.querySelectorAll('#hsNav button')) {
+    const v = b.dataset.view, cur = v === S.view;
+    b.classList.toggle('active', cur);
+    if (cur) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    if (nextView && nextView.v === v && !cur) b.setAttribute('aria-busy', 'true'); else b.removeAttribute('aria-busy');
+  }
+}
 async function setView(v) {
-  if (!S.project) return;
+  // Il progetto di questo documento non è ancora arrivato: la scelta vale appena c'è (l'ultima, se sono
+  // più di una) e intanto il pulsante lo mostra. Chi aspetta setView riprende a vista cambiata.
+  if (!S.project || waiting()) return new Promise(done => { nextView = { v, done }; markViews(); });
   if (S.recorder) { core.notify('warning', uiText('Interrompi prima la registrazione')); return; }
   // Una modifica non salvata della Partitura: prima si decide (salvare o scartare).
   if (v !== S.view && hasDrafts()) { const name = { registrazione: uiText('Registrazione'), montaggio: uiText('Montaggio'), scrittura: uiText('Scrittura') }[v]; return guardDrafts(() => setView(v), uiText`passare a ${name}`); }
@@ -145,6 +218,7 @@ function buildShell() {
     h('div', { class: 'hs-score hs-notes-panel', id: 'hsNotes', role: 'tabpanel', 'aria-labelledby': 'hsTabAppunti', hidden: true })));
   main.append(h('section', { class: 'hs-view hs-record', id: 'hsRecord', tabindex: '-1', 'aria-label': uiText('Registrazione') }));
   main.append(h('section', { class: 'hs-view hs-mix', id: 'hsMix', tabindex: '-1', 'aria-label': uiText('Montaggio') }));
+  buildDiary();
   document.body.dataset.hsStudioView = 'scrittura';
     document.body.classList.add('hs-studio-on');
   const scoreBtn = h('button', { class: 'fmt-btn hs-score-btn', id: 'hsScoreBtn', type: 'button', 'aria-controls': 'hsAside', 'aria-pressed': 'false', title: uiText('Partitura: brani, indicazioni di regia e suoni'), html: sicon('studio') + uiText('<span>Partitura</span>') });
@@ -176,7 +250,7 @@ function showScorePanel(open) {
 }
 function setScorePanel(open, { remember = true } = {}) {
   if (remember) {
-    const p = panelPrefs(); p[S.docId] = open;
+    const p = panelPrefs(); p[core.docs.currentId] = open; // non S.docId: finché il progetto non arriva è ancora il documento di prima
     try { localStorage.setItem(PANEL_KEY, JSON.stringify(p)); } catch (e) { /* preferenza non essenziale */ }
   }
   showScorePanel(open);
@@ -203,11 +277,7 @@ function refresh() {
   const on = !!S.project;
   if (!on) S.view = 'scrittura';
   document.body.dataset.hsStudioView = S.view;
-  for (const b of document.querySelectorAll('#hsNav button')) {
-    const cur = b.dataset.view === S.view;
-    b.classList.toggle('active', cur);
-    if (cur) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
-  }
+  markViews();
   if (!on) { clearMargin(); return; }
   // Ogni ridisegno parte dallo stato attuale del testo e del progetto
   // (un'operazione del pannello non deve mostrare risultati vecchi).
@@ -217,6 +287,7 @@ function refresh() {
   if (S.view === 'registrazione') renderRecord();
   if (S.view === 'montaggio') { if (!S.montage.fitted) { S.montage.fitted = true; renderMix(); zoomFit(); } else renderMix(); }
   updateStatusInfo();
+  if (S.view !== 'registrazione') renderDiary(); // Registrazione lo aggiorna da sé a ogni ridisegno
 }
 
 // ------------------------------------------------------------------ progetto portabile
@@ -229,9 +300,10 @@ async function projectOf(docId) {
   const p = await store.getProject(docId);
   return p ? M.upgradeProject(p) : M.emptyProject(docId);
 }
-/** Esporta il progetto di un documento in un Blob .vove (non scarica). */
-async function projectBlob(doc) {
-  const project = await projectOf(doc.id);
+/** Esporta il progetto di un documento in un Blob .vove (non scarica). diary: false lo lascia fuori dal file (nel browser resta). */
+async function projectBlob(doc, { diary = true } = {}) {
+  const stored = await projectOf(doc.id);
+  const project = diary ? stored : { ...stored, diary: [] };
   const extra = Object.entries(project.extraSamples || {}).map(([id, s]) => ({ ...s, id }));
   const seen = new Set();
   const samples = [...S.catalog.samples, ...S.userSamples, ...extra].filter(x => !seen.has(x.id) && seen.add(x.id));
@@ -240,10 +312,26 @@ async function projectBlob(doc) {
     fetchSample: async x => new Blob([await fetchBytes('sample:' + x.id)], { type: x.mime || 'audio/wav' })
   });
 }
+/**
+ * Il diario contiene pensieri e nomi di chi lavora: chi esporta decide se il file lo porta con sé.
+ * La casella c'è solo se il diario c'è.
+ */
+function diaryChoice(n) {
+  const box = h('input', { type: 'checkbox', id: 'hsExpDiary', checked: true });
+  return { box, row: h('label', { class: 'hs-check hs-exp-diary' }, box, h('span', {}, uiText`Includi il diario (${diaryLabel(n)})`, h('small', { class: 'hs-hint' }, uiText('Chi apre il file potrà leggerlo, con i nomi di chi ha scritto.')))) };
+}
 async function exportProjectFile() {
+  let diary = true;
+  const n = diaryCount(S.project);
+  if (n) {
+    const c = diaryChoice(n);
+    const text = [h('p', {}, uiText('Il file contiene testo, partitura, registrazioni, suoni e montaggio di questo documento.')), c.row, diaryDirty() ? h('p', { class: 'hs-hint' }, uiText('La bozza del diario non ancora salvata non entra nel file.')) : null].filter(Boolean);
+    if (!await ask({ title: uiText('Esporta il progetto'), text, ok: uiText('Esporta') })) return;
+    diary = c.box.checked;
+  }
   try {
     const doc = core.docs.current;
-    const blob = await projectBlob(doc);
+    const blob = await projectBlob(doc, { diary });
     download(blob, `${core.slugify(doc.title)}${EXTENSION}`);
     core.notify('success', uiText`Progetto salvato in un file ${EXTENSION}`);
   } catch (e) {
@@ -289,6 +377,9 @@ async function exportCollectionFile() {
     h('label', { class: 'hs-pick-title' }, h('span', {}, uiText('Titolo')), name),
     pickList('hsCollDoc', rows)
   ];
+  const pages = docs.reduce((sum, d) => sum + diaryCount(d.id === S.docId ? S.project : projects.get(d.id)), 0);
+  const choice = pages ? diaryChoice(pages) : null;
+  if (choice) body.push(choice.row);
   const root = h('div', {}, ...body);
   if (!await ask({ title: uiText('Esporta una raccolta'), text: [root], ok: uiText('Esporta la raccolta') })) return;
   const ids = picked(root, 'hsCollDoc');
@@ -298,7 +389,7 @@ async function exportCollectionFile() {
   for (const [i, id] of ids.entries()) {
     const doc = docs.find(d => d.id === id);
     core.notify('info', uiText`Preparo la raccolta: ${i + 1} di ${ids.length}, «${doc.title}»…`);
-    try { items.push({ title: doc.title, blob: await projectBlob(doc) }); } catch (e) {
+    try { items.push({ title: doc.title, blob: await projectBlob(doc, { diary: !choice || choice.box.checked }) }); } catch (e) {
       core.notify('error', uiText`Raccolta NON esportata: il progetto «${doc.title}» non si può esportare completo (${e.message}).`);
       return;
     }
@@ -366,7 +457,9 @@ async function adoptProject(data) {
     doc = core.addDocument(data.title, data.html);
     const project = { ...data.project, docId: doc.id, enabled: true, extraSamples: { ...(data.project.extraSamples || {}) } };
     const lost = legacyGaps(project, data.missingSamples || []);
+    mirrorNew(project);
     for (const a of data.audio) { await store.putAudio({ ...a, docId: doc.id }); written.push(a.id); }
+    for (const m of data.diary || []) { await store.putAudio({ ...m, docId: doc.id }); written.push(m.id); }
     for (const s of data.samples) {
       if (S.catalog.samples.some(x => x.id === s.id)) continue;
       const { blob, ...meta } = s;
@@ -610,6 +703,7 @@ async function createDemo(kind = 'semplice') {
       return cue;
     });
     p.edits = JSON.parse(JSON.stringify(d.edits || {}));
+    mirrorNew(p);
     await store.putProject(p);
   } finally { S.adopting = false; }
   await loadDocProject();
@@ -665,11 +759,23 @@ function renderScoreIfIdle() {
 
 async function init() {
   if (!core) { console.warn('[Studio] adattatore del Writer non disponibile'); return; }
+  // Il testo si può già scrivere, il progetto arriverà: si seguono da subito le modifiche e i cambi di
+  // documento. Gli intervalli seguono ogni modifica subito (anche annulla/ripeti del core); la Partitura
+  // si ridisegna poco dopo.
+  trackOpen();
+  document.addEventListener('hsw:input', e => { trackInput(!!(e.detail && e.detail.replaced)); if (S.project && !waiting()) resolveSoon(); });
+  document.addEventListener('hsw:doc', () => loadDocProject());
   buildShell();
   initAside();
+  document.addEventListener('keydown', e => {
+    if (e.defaultPrevented) return;
+    if (e.altKey && !e.ctrlKey && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); setView(['scrittura', 'registrazione', 'montaggio'][+e.key - 1]); }
+    if (e.key === 'Escape' && S.view !== 'scrittura' && !document.querySelector('.modal.open') && !S.recorder && !S.montage.selected) setView('scrittura');
+  });
   await Promise.all([loadCatalog(), loadUserSamples()]);
+  started = true;
   HSW.openArchive = openArchive;
-  HSW.languageChangeBlocked = () => hasDrafts() || !!(S.recorder || S.splitting || S.montage.adapt);
+  HSW.languageChangeBlocked = () => hasDrafts() || diaryDirty() || !!(S.recorder || S.splitting || S.montage.adapt);
   // Cambio di documento con una modifica non salvata della Partitura: si
   // chiede prima (il core cambia documento solo dopo la decisione).
   HSW.docChangeGuard = proceed => {
@@ -679,17 +785,16 @@ async function init() {
   };
   HSW.privacyExtra = async () => {
     const u = await store.usage();
-    if (!u.recordings) return '';
+    const pages = (await store.listProjects()).reduce((sum, p) => sum + diaryCount(p), 0);
+    const diary = pages ? uiText` Il diario contiene <strong>${diaryLabel(pages)}</strong>: anche questo resta nel browser e viene eliminato insieme ai documenti.` : '';
+    if (!u.recordings) return diary;
     const mb = u.bytes / 1048576;
-    return uiText`Le registrazioni e i suoni di Studio sono <strong>${u.recordings}</strong> (circa ${mb < 1 ? Math.max(1, Math.round(u.bytes / 1024)) + ' KB' : mb.toFixed(1) + ' MB'}) e vengono eliminati insieme ai documenti.`;
+    return uiText`Le registrazioni e i suoni di Studio sono <strong>${u.recordings}</strong> (circa ${mb < 1 ? Math.max(1, Math.round(u.bytes / 1024)) + ' KB' : mb.toFixed(1) + ' MB'}) e vengono eliminati insieme ai documenti.` + diary;
   };
   // Accesso in sola lettura per i test e la diagnostica.
   HSW.studioApi = { state: S, compose, resolve, refresh, persist, activeStreams: A.activeStreams, flushSaves };
   HSW.studioReady = true;
   registerExports();
-  // Gli intervalli seguono ogni modifica subito (anche annulla/ripeti del core);
-  // la Partitura si ridisegna poco dopo.
-  document.addEventListener('hsw:input', e => { trackInput(!!(e.detail && e.detail.replaced)); if (S.project) resolveSoon(); });
   // Ctrl+Z / Ctrl+Y (e i pulsanti annulla/ripeti) annullano prima le
   // operazioni del pannello fatte su questo stesso testo, poi il testo.
   document.addEventListener('keydown', e => {
@@ -699,6 +804,7 @@ async function init() {
     if (k !== 'z' && k !== 'y') return;
     const a = document.activeElement;
     if (a && a !== document.body && !(core.editorEl && (a === core.editorEl || core.editorEl.contains(a))) && a.matches('input, textarea, select, [contenteditable]')) return;
+    if (a && a.closest && a.closest('#hsDiary')) return; // nel diario Annulla è del diario
     if (undoKey(redo)) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
   for (const [id, redo] of [['undoBtn', false], ['redoBtn', true]]) {
@@ -706,20 +812,18 @@ async function init() {
     if (b) b.addEventListener('click', e => { if (undoKey(redo)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   }
   document.addEventListener('hsw:render', () => { if (S.project) setTimeout(() => { resolve(); drawMargin(); }, 0); });
-  document.addEventListener('hsw:doc', () => loadDocProject());
   document.addEventListener('hsw:docdeleted', e => { dropMirror(e.detail.id); store.deleteProject(e.detail.id).catch(err => console.warn('[Studio]', err)); });
   document.addEventListener('hsw:alldeleted', () => { store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
   window.addEventListener('resize', redrawMargin);
   // Il montaggio ha un proprio annulla/ripeti: i tasti vengono intercettati prima del core.
   document.addEventListener('keydown', onMontageKey, true);
-  document.addEventListener('keydown', e => {
-    if (!S.project || e.defaultPrevented) return;
-    if (e.altKey && !e.ctrlKey && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); setView(['scrittura', 'registrazione', 'montaggio'][+e.key - 1]); }
-    if (e.key === 'Escape' && S.view !== 'scrittura' && !document.querySelector('.modal.open') && !S.recorder && !S.montage.selected) setView('scrittura');
-  });
   window.addEventListener('pagehide', () => stopMonitor());
+  // Legge i progetti prima che l'apertura possa risalvarli: conta quando ci ha lavorato la persona.
+  purgeOldAudio().catch(e => console.warn('[Studio]', e));
   await loadDocProject();
   document.documentElement.classList.add('hs-studio-ready');
+  // Lo stesso per gli altri documenti, che potrebbero non essere riaperti.
+  store.listProjects().then(all => all.filter(p => p.docId !== S.docId).forEach(p => completeDeletions(p))).catch(e => console.warn('[Studio]', e));
 }
 
 // Il Writer può restare in attesa di un'altra scheda dopo DOMContentLoaded.

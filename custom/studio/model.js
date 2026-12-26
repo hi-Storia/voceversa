@@ -34,12 +34,18 @@ import { uiText } from './i18n.js';
 //    restano intervalli di montaggio, wait/offset/gain restano validi,
 //    l'intervallo fra i brani resta quello salvato (0,6 s se mancava).
 //    L'intervallo iniziale dei progetti nuovi è 1 s.
+//    Eliminazioni in sospeso (stesso formato 4, campo aggiunto):
+//    project.pendingAudioDelete = [id di file audio], da cancellare quando non
+//    si può più annullare (vedi store.js). Non entra nei file .vove.
 //    Appunti (stesso formato 4, campo aggiunto): project.notes = [{ id,
 //    question, status, answer, source, reminder, created, modified,
 //    anchorLost? }] e, per ciascuno, project.anchors[id] con kind 'note'.
 //    Gli appunti appartengono al documento, non ai brani: esistono anche
 //    senza Partitura. Una versione precedente che apre il progetto li ignora
 //    e li conserva (i campi sconosciuti restano), perciò il formato non cambia.
+//    Diario (stesso formato 4, campo aggiunto): project.diary (vedi diary.js).
+//    Le versioni che ignorano manifest.diary conservano solo i testi;
+//    se riesporta il progetto, però, immagini e note a voce non viaggiano.
 export const FORMAT_VERSION = 4;
 export const TRACKS = ['voce', 'effetti', 'ambienti'];
 export const MARK = 'data-hs-brano';
@@ -110,7 +116,7 @@ export function hashText(s) {
 
 export function emptyProject(docId) {
   const now = Date.now();
-  return { format: FORMAT_VERSION, docId, created: now, modified: now, brani: {}, anchors: {}, anchorText: null, cues: [], notes: [], takes: [], selectedTakes: {}, edits: {}, freeClips: [], mix: { ...DEFAULT_MIX, mute: {}, solo: {} }, post: { ...DEFAULT_POST } };
+  return { format: FORMAT_VERSION, docId, created: now, modified: now, brani: {}, anchors: {}, anchorText: null, cues: [], notes: [], diary: [], takes: [], selectedTakes: {}, edits: {}, freeClips: [], mix: { ...DEFAULT_MIX, mute: {}, solo: {} }, post: { ...DEFAULT_POST } };
 }
 
 /**
@@ -120,7 +126,7 @@ export function emptyProject(docId) {
  */
 export function isBlankProject(p) {
   const e = emptyProject(p.docId);
-  return !(p.cues || []).length && !(p.notes || []).length && !(p.takes || []).length && !Object.keys(p.edits || {}).length && !(p.freeClips || []).length &&
+  return !(p.cues || []).length && !(p.notes || []).length && !(p.diary || []).length && !(p.takes || []).length && !Object.keys(p.edits || {}).length && !(p.freeClips || []).length &&
     !Object.keys(p.brani || {}).length && !Object.keys(p.anchors || {}).length && !Object.keys(p.selectedTakes || {}).length &&
     JSON.stringify(p.mix) === JSON.stringify(e.mix) && JSON.stringify(p.post) === JSON.stringify(e.post);
 }
@@ -142,7 +148,7 @@ export function upgradeProject(p) {
     // Il formato originale resta finché la conversione all'apertura non è fatta.
     ...emptyProject(p.docId), ...p, format: Math.min(+p.format || 1, FORMAT_VERSION),
     brani: p.brani || {}, anchors: p.anchors || {}, anchorText: p.anchorText || null, cues: p.cues || [], takes: p.takes || [], selectedTakes: p.selectedTakes || {},
-    notes: Array.isArray(p.notes) ? p.notes : [],
+    notes: Array.isArray(p.notes) ? p.notes : [], diary: Array.isArray(p.diary) ? p.diary : [],
     edits: p.edits || {}, freeClips: p.freeClips || [], post: { ...DEFAULT_POST, ...(p.post || {}) },
     mix: { ...DEFAULT_MIX, ...legacyMix, ...(p.mix || {}), mute: { ...((p.mix && p.mix.mute) || {}) }, solo: { ...((p.mix && p.mix.solo) || {}) } }
   };
@@ -376,20 +382,31 @@ export function materialsOf(project, id) {
  * e vengono tolte. Restituisce ciò che è stato spostato (per annullare).
  */
 export function moveMaterials(project, from, to) {
-  const moved = { cues: [], takes: [], selected: project.selectedTakes[from] || null, voiceEdit: project.edits['v-' + from] || null };
+  const chosen = id => (selectedTake(project, id) || {}).id || null;
+  const moved = { cues: [], takes: [], selected: chosen(from), kept: chosen(to), voiceEdit: project.edits['v-' + from] || null };
   for (const c of project.cues) if (c.brano === from) { c.brano = to; moved.cues.push(c.id); }
   for (const t of project.takes) if (t.brano === from) { t.brano = to; moved.takes.push(t.id); }
-  if (moved.selected && !project.selectedTakes[to]) project.selectedTakes[to] = moved.selected;
+  if (moved.selected && !moved.kept) project.selectedTakes[to] = moved.selected;
   delete project.selectedTakes[from];
   delete project.edits['v-' + from];
   return moved;
 }
 
-/** Riporta i materiali spostati da moveMaterials (annulla). */
+/**
+ * Riporta i materiali spostati da moveMaterials (annulla). Nel frattempo una take può essere stata
+ * scelta, registrata o eliminata per sempre: ognuno dei due brani tiene la scelta di adesso, se è una
+ * sua take; altrimenti riprende quella che aveva; se non c'è più, vale l'ultima rimasta, come quando
+ * si elimina la take scelta (deleteTake in record.js). Mai la scelta di una take che non ha.
+ */
 export function restoreMaterials(project, from, to, moved) {
   for (const c of project.cues) if (moved.cues.includes(c.id) && c.brano === to) c.brano = from;
   for (const t of project.takes) if (moved.takes.includes(t.id) && t.brano === to) t.brano = from;
-  if (moved.selected) { project.selectedTakes[from] = moved.selected; if (project.selectedTakes[to] === moved.selected) delete project.selectedTakes[to]; }
+  const now = project.selectedTakes[to];
+  for (const [brano, had] of [[from, moved.selected], [to, moved.kept]]) {
+    const own = takesOf(project, brano);
+    const take = own.find(t => t.id === now) || own.find(t => t.id === had) || (had && own[own.length - 1]);
+    if (take) project.selectedTakes[brano] = take.id; else delete project.selectedTakes[brano];
+  }
   if (moved.voiceEdit) project.edits['v-' + from] = moved.voiceEdit;
 }
 

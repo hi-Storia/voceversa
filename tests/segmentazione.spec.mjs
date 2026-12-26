@@ -68,22 +68,29 @@ test('«La cupola»: Invio all\'inizio di un brano non lo sposta sulla riga vuot
 
 test('«La cupola» già danneggiata: il brano senza testo si riconosce e si rimuove spostando l\'indicazione', async ({ page }) => {
   await openApp(page);
-  await page.evaluate(() => window.HSW.core.addDocument('La cupola', '<p data-hs-brano="bcupolaaaa"><br></p><p data-hs-brano="bcupolabbb">La cupola della cattedrale si vedeva da tutta la valle.</p><p data-hs-brano="bcupolaccc">Un giorno il vento portò la neve.</p>'));
-  const docId = await page.evaluate(() => window.HSW.core.docs.currentId);
-  await page.evaluate(async docId => {
+  // Documento e progetto di una versione precedente. Si scrivono ad applicazione chiusa: aperta,
+  // converte il documento e salva il proprio progetto sopra questo.
+  await page.goto('./LICENSE.txt');
+  await page.evaluate(async () => {
+    const data = JSON.parse(localStorage.getItem('tw-docs')), docId = data.currentId;
+    Object.assign(data.docs.find(d => d.id === docId), { title: 'La cupola', content: '<p data-hs-brano="bcupolaaaa"><br></p><p data-hs-brano="bcupolabbb">La cupola della cattedrale si vedeva da tutta la valle.</p><p data-hs-brano="bcupolaccc">Un giorno il vento portò la neve.</p>' });
+    localStorage.setItem('tw-docs', JSON.stringify(data));
     const p = { format: 2, docId, created: 1, modified: 1, brani: { bcupolaaaa: { head: '' }, bcupolabbb: { head: 'La cupola della cattedrale si vedeva da tutta la valle.' }, bcupolaccc: { head: 'Un giorno il vento portò la neve.' } }, cues: [{ id: 'cq1', brano: 'bcupolaaaa', type: 'interpretazione', note: 'Vento in quota' }], takes: [], selectedTakes: {}, edits: {}, freeClips: [], mix: { voce: 1, effetti: 0.8, ambienti: 0.35, master: 0.9, gap: 0.6, leadIn: 0.5, tail: 1.5, mute: {}, solo: {} } };
-    await new Promise(res => { const r = indexedDB.open('hi-storia-studio'); r.onsuccess = () => { const t = r.result.transaction('projects', 'readwrite'); t.objectStore('projects').put(p); t.oncomplete = () => res(); }; });
-  }, docId);
-  await page.reload();
-  await expect(page.locator('html.hs-studio-ready')).toBeAttached();
+    await new Promise(res => { const r = indexedDB.open('hi-storia-studio'); r.onsuccess = () => { const t = r.result.transaction('projects', 'readwrite'); t.objectStore('projects').put(p); t.oncomplete = () => { r.result.close(); res(); }; }; });
+  });
+  await page.goto('./');
   await openScore(page);
   const a = page.locator('.hs-brano').first();
   await expect(a).toHaveClass(/hs-empty-brano/);
   await expect(a).toContainText('senza testo');
   await expect(page.locator('.hs-mgroup').first()).toHaveClass(/hs-empty/);
-  await openBrano(page, 0);
-  await a.locator('[data-brano-op=remove-empty]').click();
-  await expect(page.locator('#hsRemoveDlg')).toContainText('Il brano non ha testo');
+  // Poco dopo l'apertura il core rimette il cursore nel testo e la Partitura passa alla sua scheda (brano C):
+  // se accade dopo aver aperto questa, si riapre.
+  const dlg = page.locator('#hsRemoveDlg');
+  await expect(async () => {
+    if (!await dlg.isVisible()) { await openBrano(page, 0); await a.locator('[data-brano-op=remove-empty]').click({ timeout: 2000 }); }
+    await expect(dlg).toContainText('Il brano non ha testo', { timeout: 2000 });
+  }).toPass({ timeout: 30_000 });
   await expect(page.locator('#hsRemoveDlg input[value=next]')).toBeChecked(); // primo brano: si propone il successivo
   await page.locator('#hsRemoveGo').click();
   let s = await state(page);

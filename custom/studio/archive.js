@@ -11,6 +11,7 @@ import { uiText } from './i18n.js';
 //   document.html          il testo del documento (HTML del Writer, con i marcatori dei brani)
 //   audio/<id>.<ext>       registrazioni e file importati usati dalle take
 //   samples/<id>.wav       campioni della biblioteca usati dalle indicazioni
+//   diario/<id>.<ext>      immagini e note a voce del diario (manifest.diary)
 //   LICENZE.txt            provenienza e licenze dei campioni inclusi
 // L'archivio è autosufficiente: si riapre anche senza il catalogo online.
 // Dal formato 2 il manifest contiene l'impronta SHA-256 di ogni file, che
@@ -41,7 +42,8 @@ function loadJSZip() {
   });
 }
 
-const EXT = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/flac': 'flac', 'audio/aac': 'aac' };
+const EXT = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/flac': 'flac', 'audio/aac': 'aac',
+  'image/webp': 'webp', 'image/png': 'png', 'image/jpeg': 'jpg' };
 async function sha256(data) {
   const buf = data instanceof Blob ? await data.arrayBuffer() : (typeof data === 'string' ? new TextEncoder().encode(data) : data);
   const h = await crypto.subtle.digest('SHA-256', buf);
@@ -78,12 +80,25 @@ export async function exportProject({ doc, project, getAudio, catalog, fetchSamp
     zip.file(file, blob);
     samples.push({ ...s, file, sha256: await sha256(blob) });
   }
+  // Non esportare una copia incompleta o allegati appartenenti a un altro documento.
+  const diary = [];
+  for (const m of (project.diary || []).flatMap(e => [e.image, e.audio]).filter(Boolean)) {
+    if (diary.some(x => x.id === m.id)) continue;
+    const rec = await getAudio(m.id);
+    if (!rec?.blob || rec.docId !== doc.id || !rec.kind?.startsWith('diario-')) {
+      throw new Error(uiText('Manca un allegato del diario. Riapri il file originale oppure esporta senza il diario.'));
+    }
+    const file = `diario/${rec.id}.${extOf(rec.mime)}`;
+    zip.file(file, rec.blob);
+    diary.push({ id: rec.id, file, mime: rec.mime, duration: rec.duration, kind: rec.kind, created: rec.created, sha256: await sha256(rec.blob) });
+  }
   const manifest = {
     format: ARCHIVE_FORMAT, formatVersion: FORMAT_VERSION, app: 'VoceVersa', appVersion, exported: new Date().toISOString(),
     document: { id: doc.id, title: doc.title, file: 'document.html' },
-    project: { ...project, docId: doc.id }, audio, samples
+    project: { ...project, docId: doc.id }, audio, samples, ...(diary.length ? { diary } : {})
   };
   manifest.document.sha256 = await sha256(doc.content || '');
+  delete manifest.project.pendingAudioDelete; // riguarda solo l'archivio di questo browser
   zip.file('manifest.json', JSON.stringify(manifest, null, 2));
   zip.file('document.html', doc.content || '');
   // Per i suoni importati: le informazioni dichiarate da chi li ha importati (mai completate dal programma).
@@ -138,6 +153,22 @@ export async function readProject(blob) {
   }
   const missing = project.takes.filter(t => !audio.some(a => a.id === t.audio));
   if (missing.length) throw new Error(uiText`mancano ${missing.length} registrazioni nell'archivio`);
+  // Diario: stessi controlli delle registrazioni e nuovi identificativi; gli allegati citano le take
+  // con il loro id, che non cambia.
+  const diary = [], diaryIds = new Map();
+  for (const m of manifest.diary || []) {
+    const f = zip.file(m.file);
+    if (!f) throw new Error(uiText`manca il file ${m.file}`);
+    const bytes = await f.async('arraybuffer');
+    await verify(m.file, bytes, m.sha256);
+    const id = uid('d');
+    diaryIds.set(m.id, id);
+    diary.push({ id, blob: new Blob([bytes], { type: m.mime }), mime: m.mime, duration: m.duration, name: '', kind: m.kind, created: m.created || Date.now() });
+  }
+  const moved = m => ({ ...m, id: diaryIds.get(m.id) || uid('d') });
+  if (Array.isArray(project.diary)) project.diary = project.diary.map(e => ({
+    ...e, ...(e.image ? { image: moved(e.image) } : {}), ...(e.audio ? { audio: moved(e.audio) } : {})
+  }));
   const samples = [];
   // Archivi esportati prima del 06/12/2026: ogni suono importato finiva nello stesso file
   // (samples/undefined) e restava solo l'ultimo. Solo in quel caso — più voci del manifest
@@ -164,7 +195,7 @@ export async function readProject(blob) {
     await verify(s.file, bytes, s.sha256);
     samples.push({ ...s, blob: new Blob([bytes], { type: s.mime || 'audio/wav' }) });
   }
-  return { title: manifest.document.title, html, project, audio, samples, missingSamples, manifest };
+  return { title: manifest.document.title, html, project, audio, diary, samples, missingSamples, manifest };
 }
 
 /**

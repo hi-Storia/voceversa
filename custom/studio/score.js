@@ -21,7 +21,7 @@ import { uiText } from './i18n.js';
 // Ogni operazione sulla segmentazione si annulla dal pannello o con Ctrl+Z
 // nel foglio (finché il testo non è cambiato dopo l'operazione).
 
-import { S, HSW, $, h, core, sicon, icon, CUE_COLOR, M, AN, persist, resolve, previewSample, hooks, debounce, anchorsChanged, editorKey, textModel } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, CUE_COLOR, M, AN, persist, resolve, previewSample, hooks, debounce, anchorsChanged, observeSelection, editorKey, textModel } from './shared.js';
 import { openLibrary } from './library.js';
 
 const POSITION_LABEL = { inizio: uiText('All\'inizio del brano'), fine: uiText('Alla fine del brano'), prima: uiText('Prima del brano'), dopo: uiText('Dopo il brano') };
@@ -55,20 +55,16 @@ export function cueSummary(c) {
 // ------------------------------------------------------------------ cursore, selezione e destinazione
 // La selezione del foglio è ricordata in posizioni del testo lineare: resta
 // valida quando il fuoco passa al pannello o al margine.
-document.addEventListener('selectionchange', () => {
-  const root = core && core.editorEl, sel = getSelection();
-  if (!root || !sel.rangeCount || !root.contains(sel.anchorNode)) return;
-  if (S.track.docId !== core.docs.currentId) return;
-  const o = AN.selectionOffsets(root, sel);
-  if (o) S.lastSel = { s: o.s, e: o.e, collapsed: o.collapsed || o.s === o.e };
-  followCaret();
-});
+document.addEventListener('selectionchange', () => { if (observeSelection()) followCaret(); });
+// Poco dopo l'apertura è il core a mettere il cursore, in fondo al testo. Se nel pannello si è già
+// aperto qualcosa, quel cursore vale come già visto: ciò che è stato aperto resta aperto.
+document.addEventListener('hsw:caret', () => { if (observeSelection() && S.panelUsed) syncFollowed(); });
 // Mentre si trascina una selezione nel foglio il pannello non segue: si
 // aspetta il rilascio (niente cambi di scheda continui).
 let editorPointer = false;
 document.addEventListener('pointerdown', e => { editorPointer = !!(core && core.editorEl && e.target && core.editorEl.contains(e.target)); }, true);
 document.addEventListener('pointerup', () => { if (editorPointer) { editorPointer = false; followCaret(); } }, true);
-const followCaret = debounce(() => {
+export const followCaret = debounce(() => {
   if (!S.project || S.view !== 'scrittura' || !document.body.classList.contains('hs-score-panel')) return;
   // La risoluzione dopo la scrittura arriva con un breve ritardo: il cursore si confronta con il testo attuale.
   if (core.docs.currentId === S.project.docId && textModel().text !== S.resolved.text) resolve();
@@ -100,6 +96,7 @@ const followCaret = debounce(() => {
  */
 function syncFollowed() {
   if (!S.project || !S.resolved) return;
+  S.panelUsed = true;
   const b = caretBrano();
   if (b !== undefined) S.followed = S.caretBrano = b ? b.id : null;
 }
@@ -229,20 +226,25 @@ function applyAnchors(side) {
   for (const [id, a] of Object.entries(side)) { if (a) S.project.anchors[id] = { ...a }; else delete S.project.anchors[id]; }
 }
 function dropGhosts(list) { for (const o of list) delete S.ghosts[o.id]; }
+/** Indicazioni e suoni aggiunti a mano che ci sono adesso. */
+const soundsNow = () => ({ cues: [...S.project.cues], freeClips: [...S.project.freeClips] });
 /**
  * Esegue un'operazione: ids = brani i cui intervalli cambiano; run() cambia
  * intervalli e materiali e restituisce { undo, redo } per i soli materiali.
+ * held: i suoni di prima e di dopo, che Annulla e Ripeti possono riportare: la
+ * Biblioteca non ne cancella il file (usageOf in library.js).
  */
 export function operate(label, ids, run, { focus, textKeys = null } = {}) {
   resolve();
   const id = 'op' + (++opSeq);
-  const before = pickAnchors(ids);
+  const before = pickAnchors(ids), held = [soundsNow()];
   const m = run() || {};
   const after = pickAnchors(ids);
+  held.push(soundsNow());
   S.ghosts[id] = { before, after };
   dropGhosts(S.ops.redo);
   S.ops.redo = [];
-  S.ops.undo.push({ id, label, key: editorKey(), undo: m.undo, redo: m.redo, focus, textKeys });
+  S.ops.undo.push({ id, label, key: editorKey(), undo: m.undo, redo: m.redo, focus, textKeys, held });
   if (S.ops.undo.length > 40) dropGhosts(S.ops.undo.splice(0, S.ops.undo.length - 40));
   afterChange(focus);
 }
@@ -283,7 +285,9 @@ export function redoOp() {
   }
   const g = S.ghosts[op.id];
   if (g) applyAnchors(g.after);
+  op.held = [soundsNow()]; // fra i suoni che si tolgono di nuovo può essercene uno aggiunto dopo
   if (op.redo) op.redo();
+  op.held.push(soundsNow());
   op.key = editorKey();
   S.ops.undo.push(op);
   afterChange();
@@ -305,6 +309,11 @@ function newBrano(s, e, id = M.uid('b')) {
   S.project.brani[id] = { ...info, created: info.created || Date.now() };
   return id;
 }
+/**
+ * Toglie la scheda di un brano che non fa più parte della Partitura. Con dei materiali (una voce
+ * registrata dopo averlo creato) resta: dice su quale testo sono stati fatti, e da lì si ricollegano.
+ */
+function dropBrano(id) { if (!M.materialsOf(S.project, id).total) delete S.project.brani[id]; }
 /** Nuovo brano dal paragrafo del cursore o dalla selezione (mai sopra un brano). */
 export function markHere() {
   resolve();
@@ -312,9 +321,8 @@ export function markHere() {
   if (t.reason) { core.notify('info', t.reason); return; }
   const id = M.uid('b');
   operate(uiText`Nuovo brano: «${excerpt(t.text, 34)}».`, [id], () => {
-    const had = S.project.brani[id];
     newBrano(t.s, t.e, id);
-    return { undo: () => { if (!had) delete S.project.brani[id]; }, redo: () => { S.project.brani[id] = S.project.brani[id] || { created: Date.now() }; } };
+    return { undo: () => dropBrano(id), redo: () => { S.project.brani[id] = S.project.brani[id] || { created: Date.now() }; } };
   }, { focus: id });
   // La selezione resta: si vede subito ciò che è diventato brano.
 }
@@ -333,7 +341,7 @@ export function markEachParagraph() {
   const ids = lines.map(() => M.uid('b'));
   operate(uiText`${plural(lines.length, uiText('brano creato'), uiText('brani creati'))}, uno per paragrafo.`, ids, () => {
     lines.forEach((r, i) => newBrano(r.s, r.e, ids[i]));
-    return { undo: () => ids.forEach(id => delete S.project.brani[id]), redo: () => ids.forEach(id => { S.project.brani[id] = S.project.brani[id] || { created: Date.now() }; }) };
+    return { undo: () => ids.forEach(dropBrano), redo: () => ids.forEach(id => { S.project.brani[id] = S.project.brani[id] || { created: Date.now() }; }) };
   });
 }
 // ------------------------------------------------------------------ divisione di un brano
@@ -518,7 +526,7 @@ function confirmSplit() {
     apply();
     const restore = () => {
       for (const o of prior) { const c = S.project.cues.find(x => x.id === o.id); if (!c) continue; c.brano = o.brano; if (o.span === undefined) delete c.span; else c.span = o.span; }
-      delete S.project.brani[id];
+      dropBrano(id);
     };
     return { undo: restore, redo: () => { S.project.brani[id] = S.project.brani[id] || { created: Date.now() }; apply(); } };
   }, { focus: id, textKeys });
@@ -624,8 +632,8 @@ function mergeWithPrevious(branoId) {
 }
 /** Materiali di un brano, eventualmente tolti dal progetto (eliminazione annullabile). */
 function takeSnapshot(id, remove) {
-  const m = M.materialsOf(S.project, id);
-  const snap = { cues: m.cues, takes: m.takes, edits: Object.fromEntries(m.edits.map(k => [k, S.project.edits[k]])), selected: S.project.selectedTakes[id] || null };
+  const m = M.materialsOf(S.project, id), chosen = S.project.selectedTakes[id];
+  const snap = { cues: m.cues, takes: m.takes, edits: Object.fromEntries(m.edits.map(k => [k, S.project.edits[k]])), selectedTakes: chosen ? { [id]: chosen } : {} };
   if (remove) {
     // I punti e le parti del testo delle indicazioni eliminate vanno con loro (tornano se si annulla: operate).
     for (const c of m.cues) delete S.project.anchors[c.id];
@@ -638,12 +646,18 @@ function takeSnapshot(id, remove) {
   }
   return snap;
 }
-function restoreSnapshot(id, snap) {
-  for (const c of snap.cues) if (!S.project.cues.some(x => x.id === c.id)) S.project.cues.push(c);
-  for (const t of snap.takes) if (!S.project.takes.some(x => x.id === t.id)) S.project.takes.push(t);
-  Object.assign(S.project.edits, snap.edits);
-  if (snap.selected && !S.project.selectedTakes[id]) S.project.selectedTakes[id] = snap.selected;
-  S.pendingAudioDelete = S.pendingAudioDelete.filter(a => !snap.takes.some(t => t.audio === a));
+/**
+ * Annulla un'eliminazione (di un brano o di tutta la Partitura): rimette solo ciò che aveva tolto,
+ * accanto a ciò che c'è adesso. Registrazioni, take scelte, montaggio e suoni aggiunti a mano non
+ * passano da questa cronologia: possono essere cambiati dopo. Dove c'è un posto solo (la take
+ * scelta di un brano, le modifiche di una clip) resta quello che c'è.
+ */
+function restoreSnapshot(snap) {
+  const p = S.project;
+  for (const k of ['cues', 'takes', 'freeClips']) for (const x of snap[k] || []) if (!p[k].some(y => y.id === x.id)) p[k].push(x);
+  for (const k of ['selectedTakes', 'edits', 'brani']) for (const [id, x] of Object.entries(snap[k] || {})) if (!p[k][id]) p[k][id] = x;
+  // L'audio di una registrazione tornata nel progetto non va più cancellato.
+  S.pendingAudioDelete = S.pendingAudioDelete.filter(a => !p.takes.some(t => t.audio === a));
 }
 
 // ------------------------------------------------------------------ menu del brano
@@ -729,8 +743,8 @@ function removeBrano(b, dest) {
     let snap = takeSnapshot(b.id, dest === 'delete');
     delete S.project.brani[b.id];
     return {
-      undo: () => { S.project.brani[b.id] = info; if (dest === 'delete') restoreSnapshot(b.id, snap); },
-      redo: () => { if (dest === 'delete') snap = takeSnapshot(b.id, true); delete S.project.brani[b.id]; }
+      undo: () => { S.project.brani[b.id] = info; if (dest === 'delete') restoreSnapshot(snap); },
+      redo: () => { if (dest === 'delete') snap = takeSnapshot(b.id, true); dropBrano(b.id); }
     };
   }, { focus: S.scoreFocus === b.id ? null : S.scoreFocus });
 }
@@ -776,22 +790,24 @@ function clearScore(o) {
   // Gli appunti non fanno parte della Partitura: restano, con il loro riferimento.
   const ids = Object.keys(p.anchors).filter(id => p.anchors[id].kind !== 'note' && (!p.anchors[id].kind || o.cues));
   operate(uiText('Partitura svuotata; il testo è rimasto.'), ids, () => {
-    const keep = ['cues', 'takes', 'selectedTakes', 'edits', 'freeClips', 'brani'];
-    const before = JSON.parse(JSON.stringify(Object.fromEntries(keep.map(k => [k, p[k]]))));
+    let snap; // ciò che lo svuotamento toglie, e solo quello: il resto Annulla non lo tocca
     const apply = () => {
+      snap = { cues: o.cues ? p.cues : [], takes: o.takes ? p.takes : [], selectedTakes: o.takes ? p.selectedTakes : {}, freeClips: o.edits ? p.freeClips : [], edits: {}, brani: {} };
+      const drop = (k, id) => { snap[k][id] = p[k][id]; delete p[k][id]; };
       for (const id of ids) delete p.anchors[id];
-      if (o.cues) { for (const c of p.cues) delete p.edits['c-' + c.id]; p.cues = []; }
+      if (o.cues) p.cues = [];
       if (o.takes) { S.pendingAudioDelete = [...S.pendingAudioDelete, ...p.takes.map(t => t.audio)]; p.takes = []; p.selectedTakes = {}; }
-      if (o.edits) { p.edits = {}; p.freeClips = []; }
+      if (o.edits) p.freeClips = [];
+      for (const k of Object.keys(p.edits)) if (o.edits || snap.cues.some(c => k === 'c-' + c.id)) drop('edits', k);
       // I brani con materiali conservati restano fra i materiali senza brano.
-      for (const id of ids) if (!p.anchors[id] && p.brani[id] && !M.materialsOf(p, id).total) delete p.brani[id];
+      for (const id of ids) if (p.brani[id] && !M.materialsOf(p, id).total) drop('brani', id);
     };
     apply();
-    const after = JSON.parse(JSON.stringify(Object.fromEntries(keep.map(k => [k, p[k]]))));
     S.scoreFocus = null; S.editingCue = null;
     return {
-      undo: () => { Object.assign(p, JSON.parse(JSON.stringify(before))); S.pendingAudioDelete = S.pendingAudioDelete.filter(a => !before.takes.some(t => t.audio === a)); },
-      redo: () => { Object.assign(p, JSON.parse(JSON.stringify(after))); if (o.takes) S.pendingAudioDelete = [...S.pendingAudioDelete, ...before.takes.map(t => t.audio)]; }
+      undo: () => restoreSnapshot(snap),
+      // Ripeti svuota ciò che c'è adesso: fra le registrazioni può essercene una nuova.
+      redo: apply
     };
   }, { focus: null });
 }
@@ -841,7 +857,7 @@ function deleteOrphanMaterials(id) {
     const info = S.project.brani[id];
     let snap = takeSnapshot(id, true);
     delete S.project.brani[id];
-    return { undo: () => { S.project.brani[id] = info || {}; restoreSnapshot(id, snap); }, redo: () => { snap = takeSnapshot(id, true); delete S.project.brani[id]; } };
+    return { undo: () => { S.project.brani[id] = info || {}; restoreSnapshot(snap); }, redo: () => { snap = takeSnapshot(id, true); delete S.project.brani[id]; } };
   });
   if (!m.total) { go(); return; }
   core.confirm(uiText('Eliminare i materiali scollegati?'), uiText`Verranno eliminati: ${describeMaterials(m)}.${conseq ? uiText(' Di conseguenza ') + conseq + '.' : ''} Il testo del documento non cambia. Potrai annullare finché resti in questo documento.`, go);
@@ -947,8 +963,10 @@ function orphanBox(lost) {
     const dup = sameStart(o);
     const options = S.resolved.brani.map(b => h('option', { value: b.id, selected: dup && dup.id === b.id }, uiText`Brano ${b.letter} — ${excerpt(b.text, 28)}`));
     const sel = h('select', { class: 'hs-orphan-to', 'aria-label': uiText('Brano in cui spostare i materiali') }, ...options);
+    // La scheda del brano può mancare nei progetti già salvati: il testo lo ricorda la registrazione.
+    const text = o.info.lastText || o.info.head || (o.m.takes.find(t => t.textSnapshot) || {}).textSnapshot || uiText('(inizio sconosciuto)');
     box.append(h('div', { class: 'hs-orphan', 'data-brano': o.id },
-      h('p', { class: 'hs-excerpt' }, '«' + excerpt(o.info.lastText || o.info.head || uiText('(inizio sconosciuto)'), 70) + '»'),
+      h('p', { class: 'hs-excerpt' }, '«' + excerpt(text, 70) + '»'),
       h('p', { class: 'hs-meta' }, describeMaterials(o.m) + (dup ? uiText` · stesso inizio del brano ${dup.letter}` : '')),
       h('div', { class: 'hs-row' },
         h('button', { class: 'btn btn-secondary btn-sm', type: 'button', 'data-orphan': 'relink', title: uiText('Il brano comprenderà il testo selezionato, oppure il paragrafo del cursore'), onmousedown: e => e.preventDefault(), onclick: () => relinkHere(o.id) }, uiText('Ricollega alla selezione o al paragrafo'))),
@@ -1453,34 +1471,31 @@ function saveCue(b, c, old, k) {
   if (t === 'pausa') Object.assign(out, { position: c.position === 'prima' ? 'prima' : 'dopo', duration: Math.max(0.1, +c.duration || 1) });
   if (k) delete out.anchorLost;
   const anchor = k ? { s: c._anchor.s, e: c._anchor.e, kind: k } : null;
-  const i = S.project.cues.findIndex(x => x.id === out.id);
-  const prevCue = i >= 0 ? S.project.cues[i] : null;
-  const prevEdit = S.project.edits['c-' + out.id];
+  const prevCue = S.project.cues.find(x => x.id === out.id) || null;
+  const clip = 'c-' + out.id, soundOf = x => x.sample || ''; // «nessun suono»: vuoto dal modulo, assente dal Montaggio
+  const sameSound = prevCue && soundOf(prevCue) === soundOf(out);
   // Se cambia il suono, il tipo o la posizione, il vecchio taglio (o la sincronizzazione) non ha più senso.
-  const dropEdit = prevCue && prevEdit && (prevCue.sample !== out.sample || prevCue.type !== out.type || (prevCue.position || 'inizio') !== (out.position || 'inizio'));
+  const dropEdit = prevCue && S.project.edits[clip] && (!sameSound || prevCue.type !== out.type || (prevCue.position || 'inizio') !== (out.position || 'inizio'));
+  // Una modifica che non cambia il suono non lo riguarda: Annulla e Ripeti lasciano quello di adesso, anche scelto o tolto dopo nel Montaggio.
+  const keepSound = sameSound && M.CUE_TYPES[t].sound && (M.CUE_TYPES[prevCue.type] || {}).sound;
   const verb = prevCue ? uiText('modificata') : uiText('aggiunta');
   const label = anchor && !out.note ? `${cue0(out)} ${verb}: ${anchor.kind === 'point' ? pointLabel(S.resolved.text, anchor.s) : `«${excerpt(S.resolved.text.slice(anchor.s, anchor.e), 40)}»`}.` : `${cue0(out)} ${verb}: «${cueSummary(out).title}».`;
   S.editingCue = null;
   operate(label, [out.id], () => {
-    const apply = () => {
-      const j = S.project.cues.findIndex(x => x.id === out.id);
-      if (j >= 0) S.project.cues[j] = out; else S.project.cues.push(out);
-      if (anchor) setAnchor(out.id, anchor.s, anchor.e, anchor.kind); else delete S.project.anchors[out.id];
-      if (dropEdit) delete S.project.edits['c-' + out.id];
+    let aside; // le modifiche di montaggio della versione che ora non c'è
+    /** Mette una versione al posto dell'altra, partendo da ciò che c'è adesso; senza versione, toglie l'indicazione aggiunta. */
+    const put = next => {
+      const cues = S.project.cues, j = cues.findIndex(x => x.id === out.id), now = cues[j];
+      if (keepSound && now && soundOf(now) !== soundOf(next)) next.sample = soundOf(now);
+      cues.splice(now ? j : cues.length, 1, ...(next ? [next] : []));
+      if (!dropEdit) return;
+      const edit = S.project.edits[clip];
+      if (aside) S.project.edits[clip] = aside; else delete S.project.edits[clip];
+      aside = edit;
     };
-    apply();
-    return {
-      undo: () => {
-        const j = S.project.cues.findIndex(x => x.id === out.id);
-        if (prevCue) { if (j >= 0) S.project.cues[j] = prevCue; } else if (j >= 0) S.project.cues.splice(j, 1);
-        if (dropEdit) S.project.edits['c-' + out.id] = prevEdit;
-      },
-      redo: () => {
-        const j = S.project.cues.findIndex(x => x.id === out.id);
-        if (j >= 0) S.project.cues[j] = out; else S.project.cues.push(out);
-        if (dropEdit) delete S.project.edits['c-' + out.id];
-      }
-    };
+    put(out);
+    if (anchor) setAnchor(out.id, anchor.s, anchor.e, anchor.kind); else delete S.project.anchors[out.id];
+    return { undo: () => put(prevCue), redo: () => put(out) };
   }, { focus: b.id });
   renderScore(); drawMargin();
   const btn = document.querySelector(`.hs-cue[data-cue="${out.id}"] button[title=Modifica]`);
@@ -1492,9 +1507,11 @@ const cue0 = c => (c.type === 'respiro' ? uiText('Pausa') : c.type === 'interpre
 export function removeCue(id) {
   const c = S.project.cues.find(x => x.id === id);
   if (!c) return;
-  const i = S.project.cues.indexOf(c), edit = S.project.edits['c-' + id];
+  const i = S.project.cues.indexOf(c);
   operate(uiText`Indicazione «${cueSummary(c).title}» eliminata.`, [id], () => {
+    let edit; // si prende ogni volta che l'indicazione se ne va: dopo un Annulla può essere cambiato
     const apply = () => {
+      edit = S.project.edits['c-' + id];
       S.project.cues = S.project.cues.filter(x => x.id !== id);
       delete S.project.anchors[id]; // il punto nel testo va con lei (torna se si annulla)
       delete S.project.edits['c-' + id]; // l'eventuale montaggio di quella clip va con lei

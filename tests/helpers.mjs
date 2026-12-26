@@ -39,7 +39,19 @@ export async function openApp(page, path = './') {
   await expect(page.locator('.app-container.visible')).toBeVisible();
   await expect(page.locator('.paper-editor-input')).toBeVisible();
   await page.waitForTimeout(400); // primo focus programmato dal core (700 ms dal boot)
+  if (await isEdition(page)) await projectLoaded(page);
 }
+
+/**
+ * Studio ha caricato il progetto del documento aperto (solo nella build). Titolo e testo cambiano
+ * subito, il progetto arriva dall'archivio del browser poco dopo: chi lo legge, o usa i comandi di
+ * Studio, appena vede il titolo può trovare quello di prima, o nessuno. Da usare dopo aver aperto,
+ * cambiato o ricaricato un documento; se il progetto c'è già, non aspetta.
+ */
+export const projectLoaded = page => page.waitForFunction(() => {
+  const { core, studioApi } = window.HSW || {}, S = studioApi && studioApi.state, id = core && core.docs.currentId;
+  return !!(S && S.project) && !S.adopting && S.project.docId === id && S.track.docId === id;
+}, null, { timeout: 7000 });
 
 export const editor = page => page.locator('.paper-editor-input');
 
@@ -56,6 +68,7 @@ export async function newDoc(page) {
     if (!wasOpen) await page.locator('#hswBrand').click();
     await page.locator('#newDocSidebarBtn').click();
     if (!wasOpen) await page.locator('#hswBrand').click();
+    await projectLoaded(page);
   } else await page.locator('#newDocBtn').click();
   await expect(editor(page)).toHaveText('');
   await editor(page).click();
@@ -66,6 +79,7 @@ export async function selectDoc(page, id) {
   if (await isEdition(page)) {
     await page.locator('#hswDocSel').click();
     await page.locator(`#hswDocMenu [data-doc="${id}"]`).click();
+    await projectLoaded(page);
   } else await page.locator(`.doc-tab[data-id="${id}"]`).click();
 }
 
@@ -123,4 +137,5 @@ export async function openSettings(page) {
 export async function selectDocByTitle(page, text) {
   await page.locator('#hswDocSel').click();
   await page.locator('#hswDocMenu [data-doc]', { hasText: text }).first().click();
+  await projectLoaded(page);
 }

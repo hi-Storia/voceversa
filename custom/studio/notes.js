@@ -147,7 +147,9 @@ export function followNotes() {
   renderNotes();
   revealNoteCard(id);
 }
-function syncFollowed() { const here = caretNotes(); followed = here.length ? here[0].note.id : null; }
+function syncFollowed() { S.panelUsed = true; const here = caretNotes(); followed = here.length ? here[0].note.id : null; }
+// Il cursore messo dal core poco dopo l'apertura non chiude un appunto aperto a mano (vedi score.js, che l'ha già osservato).
+document.addEventListener('hsw:caret', () => { if (S.panelUsed) syncFollowed(); });
 
 // ------------------------------------------------------------------ pannello
 export function renderNotes() {
@@ -240,7 +242,9 @@ function noteCard(n, current = false) {
       !n.question && !n.answer && !n.source && !n.reminder ? h('p', { class: 'hs-hint' }, uiText('Ancora nulla di scritto.')) : null,
       h('div', { class: 'hs-row' },
         p ? h('button', { class: 'hsw-linklike', type: 'button', 'data-note-op': 'show', onmousedown: e => e.preventDefault(), onclick: () => showNoteText(n.id) }, uiText('Mostra nel testo')) : null,
-        h('button', { class: 'hsw-linklike', type: 'button', 'data-note-op': 'repos', disabled: !!t.reason, title: t.reason || uiText`Il riferimento diventa ${targetLabel(t).replace(/^Dalla /, 'la ')}`, onmousedown: e => e.preventDefault(), onclick: () => repositionNote(n.id) }, uiText('Riposiziona sulla selezione')))));
+        h('button', { class: 'hsw-linklike', type: 'button', 'data-note-op': 'repos', disabled: !!t.reason, title: t.reason || uiText`Il riferimento diventa ${targetLabel(t).replace(/^Dalla /, 'la ')}`, onmousedown: e => e.preventDefault(), onclick: () => repositionNote(n.id) }, uiText('Riposiziona sulla selezione')),
+        hooks.diaryLink('appunto', n.id)),
+      hooks.diaryInvite('appunto', n.id)));
   }
   return li;
 }
@@ -454,6 +458,7 @@ export function commitNote() {
       redo: put
     };
   });
+  if (out.status === 'verificato' && !(prev && M.noteStatus(prev) === 'verificato')) hooks.diaryMoment('appunto', out.id);
   S.noteFocus = out.id;
   renderNotes(); hooks.drawMargin();
   const b = document.querySelector(`#hsNotes [data-fk="edit-${CSS.escape(out.id)}"]`);

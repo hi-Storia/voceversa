@@ -1,6 +1,7 @@
 // Utilità comuni ai test di Hi-Storia Studio.
 import { expect } from '@playwright/test';
 import { toneWav } from './audio-fixtures.mjs';
+import { projectLoaded } from './helpers.mjs';
 
 /** Studio è sempre disponibile: si aspetta solo che sia pronto. */
 export async function studioReady(page) {
@@ -20,16 +21,24 @@ export async function openDemo(page, kind = 'semplice') {
   await openScore(page);
   await page.locator(kind === 'semplice' ? '#hsDemoBtn' : '#hsDemo2Btn').click();
   await expect(page.locator('#hswTitle')).toHaveValue(kind === 'semplice' ? 'Una mattina in piazza (esempio)' : 'Temporale sul porto (esempio)');
+  await projectLoaded(page);
 }
 
-export const studioState = page => page.evaluate(() => {
-  const S = window.HSW.studioApi.state;
-  return JSON.parse(JSON.stringify({ project: S.project, brani: S.resolved.brani.map(b => ({ id: b.id, letter: b.letter, text: b.text, hash: b.hash })), orphans: S.resolved.orphans }));
-});
+export async function studioState(page) {
+  await projectLoaded(page);
+  return page.evaluate(() => {
+    const S = window.HSW.studioApi.state;
+    return JSON.parse(JSON.stringify({ project: S.project, brani: S.resolved.brani.map(b => ({ id: b.id, letter: b.letter, text: b.text, hash: b.hash })), orphans: S.resolved.orphans }));
+  });
+}
 
-export const timeline = page => page.evaluate(() => JSON.parse(JSON.stringify(window.HSW.studioApi.compose())));
+export async function timeline(page) {
+  await projectLoaded(page);
+  return page.evaluate(() => JSON.parse(JSON.stringify(window.HSW.studioApi.compose())));
+}
 
 export async function view(page, v) {
+  await projectLoaded(page);
   await page.locator(`#hsNav [data-view=${v}]`).click();
   await expect(page.locator(`#hsNav [data-view=${v}]`)).toHaveClass(/active/);
 }
