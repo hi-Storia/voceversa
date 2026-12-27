@@ -7,16 +7,18 @@
  * 'audio' (una registrazione scritta in questo browser, ma chi l'ha salvata non lo sa ancora: un archivio che si
  * sta aprendo, una take appena salvata), 'decode' (lettura di un file audio: una voce lunga), 'save' (salvataggio
  * del progetto, ancora in coda), 'write' (progetto scritto, ma chi l'ha salvato non lo sa ancora), 'catalog' (elenco
- * della Biblioteca: finché non arriva, Studio non è pronto), 'samples' (i suoi suoni: un file che si prepara) e 'image'
- * (una foto grande che si riduce).
+ * della Biblioteca: finché non arriva, Studio non è pronto), 'samples' (i suoi suoni: un file che si prepara), 'sound'
+ * (un suono importato trovato in questo browser, ma chi l'ha cercato non lo sa ancora) e 'image' (una foto grande che si
+ * riduce).
  */
 export async function gates(page) {
   await page.addInitScript(() => {
     const on = what => sessionStorage.getItem('hs-test-' + what) === '1';
-    const gate = window.__gate = Object.fromEntries(['project', 'focus', 'audio', 'decode', 'save', 'write', 'catalog', 'samples', 'image'].map(w => [w, { on: on(w), queue: [] }]));
+    const gate = window.__gate = Object.fromEntries(['project', 'focus', 'audio', 'decode', 'save', 'write', 'catalog', 'samples', 'sound', 'image'].map(w => [w, { on: on(w), queue: [] }]));
     const { get } = IDBObjectStore.prototype, { transaction } = IDBDatabase.prototype;
     IDBObjectStore.prototype.get = function (key) {
       if (this.name === 'projects' && this.transaction.mode === 'readonly') this.transaction.hsReadsProject = true;
+      if (/^smp-/.test(key)) this.transaction.hsReadsSound = true;
       return get.call(this, key);
     };
     IDBDatabase.prototype.transaction = function (...args) {
@@ -24,7 +26,7 @@ export async function gates(page) {
       Object.defineProperty(t, 'oncomplete', {
         set(done) {
           t.addEventListener('complete', e => {
-            const g = t.hsReadsProject ? gate.project : args[1] !== 'readwrite' ? null : args[0] === 'audio' ? gate.audio : gate.write;
+            const g = t.hsReadsProject ? gate.project : t.hsReadsSound ? gate.sound : args[1] !== 'readwrite' ? null : args[0] === 'audio' ? gate.audio : gate.write;
             if (g && g.on) g.queue.push(() => done.call(t, e)); else done.call(t, e);
           });
         }

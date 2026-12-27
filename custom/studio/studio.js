@@ -516,7 +516,6 @@ async function openCollection(info) {
  */
 async function adoptProject(data) {
   let doc = null;
-  const written = [];
   try {
     await releaseAudio();
     S.adopting = true;
@@ -524,8 +523,9 @@ async function adoptProject(data) {
     const project = { ...data.project, docId: doc.id, enabled: true, extraSamples: { ...(data.project.extraSamples || {}) } };
     const lost = legacyGaps(project, data.missingSamples || []);
     mirrorNew(project);
-    for (const a of data.audio) { await store.putAudio({ ...a, docId: doc.id }); written.push(a.id); }
-    for (const m of data.diary || []) { await store.putAudio({ ...m, docId: doc.id }); written.push(m.id); }
+    for (const a of data.audio) await store.putAudio({ ...a, docId: doc.id });
+    for (const m of data.diary || []) await store.putAudio({ ...m, docId: doc.id });
+    const sounds = [];
     for (const s of data.samples) {
       if (S.catalog.samples.some(x => x.id === s.id)) continue;
       const { blob, ...meta } = s;
@@ -533,26 +533,25 @@ async function adoptProject(data) {
       // stesso contenuto → si riusa, senza sovrascrivere né duplicare; contenuto diverso → nuovo id, riferimenti aggiornati.
       const local = await store.getAudio('smp-' + s.id);
       let id = s.id;
-      if (local) {
-        const same = s.sha256 && local.blob && (local.sha256 || await sha256Hex(local.blob)) === s.sha256;
-        if (same) { project.extraSamples[id] = { ...meta, origin: meta.origin === 'tuo' ? 'tuo' : meta.origin }; continue; }
+      if (local && !(s.sha256 && local.blob && (local.sha256 || await sha256Hex(local.blob)) === s.sha256)) {
         id = M.uid('x');
         for (const c of project.cues) if (c.sample === s.id) c.sample = id;
         for (const f of project.freeClips || []) if (f.source === 'sample:' + s.id) f.source = 'sample:' + id;
         for (const e of Object.values(project.edits || {})) if (e && e.env && e.env.src === 'sample:' + s.id) e.env = { ...e.env, src: 'sample:' + id };
       }
-      await store.putAudio({ id: 'smp-' + id, docId: doc.id, blob, mime: s.mime || 'audio/wav', duration: s.duration, name: s.title, kind: 'sample', sha256: s.sha256, created: Date.now() });
-      written.push('smp-' + id);
+      sounds.push({ id: 'smp-' + id, docId: doc.id, blob, mime: s.mime || 'audio/wav', duration: s.duration, name: s.title, kind: 'sample', sha256: s.sha256, created: Date.now() });
       project.extraSamples[id] = { ...meta, id, origin: meta.origin === 'tuo' ? 'tuo' : meta.origin };
     }
-    await store.putProject(project);
+    // Eliminando tutti i documenti (clearAll) questo progetto non c'era ancora: non lo si scrive adesso.
+    if (!core.docs.docs.some(d => d.id === doc.id)) throw new Error(uiText('il documento è stato eliminato'));
+    // I suoni insieme al progetto: finché nessuno li cita, eliminando un altro documento potrebbero andarsene con lui.
+    await store.putProject(project, sounds);
     S.adopting = false;
     // Chi intanto è tornato al documento di prima ha già il suo progetto: rileggerlo gli toglierebbe di mano ciò che fa.
     if (ready()) arrived(); else await loadDocProject();
     return { lost };
   } catch (e) {
     S.adopting = false;
-    for (const id of written) await store.deleteAudio(id).catch(() => {});
     if (doc) { await store.deleteProject(doc.id).catch(() => {}); core.deleteDocument(doc.id); }
     return { error: e.message };
   }

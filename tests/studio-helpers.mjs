@@ -64,12 +64,18 @@ export const idbCount = page => page.evaluate(() => new Promise(res => {
   r.onsuccess = () => { const t = r.result.transaction(['audio', 'projects']); const a = t.objectStore('audio').count(), p = t.objectStore('projects').count(); t.oncomplete = () => { res({ audio: a.result, projects: p.result }); r.result.close(); }; };
 }));
 
-/** Ciò che resta nel browser senza un documento: progetti e file (registrazioni, allegati del diario) che nessuno può più vedere. */
+/**
+ * Ciò che resta nel browser senza un documento: progetti e file (registrazioni, allegati del diario, suoni) che nessuno può
+ * più vedere. Un suono arrivato con un documento eliminato non è fra questi se il progetto di un altro lo cita.
+ */
 export const withoutDoc = page => page.evaluate(() => new Promise(res => {
   const docs = new Set(JSON.parse(localStorage.getItem('tw-docs')).docs.map(d => d.id)), r = indexedDB.open('hi-storia-studio');
   r.onsuccess = () => {
     const t = r.result.transaction(['projects', 'audio']), p = t.objectStore('projects').getAllKeys(), a = t.objectStore('audio').getAll();
-    t.oncomplete = () => { r.result.close(); res([...p.result.filter(id => !docs.has(id)).map(id => 'progetto ' + id), ...a.result.filter(x => x.docId && !docs.has(x.docId)).map(x => x.kind + ' ' + x.id)]); };
+    let texts = '';
+    t.objectStore('projects').openCursor().onsuccess = ({ target: { result: c } }) => { if (!c) return; if (docs.has(c.key)) texts += JSON.stringify(c.value); c.continue(); };
+    const cited = x => x.kind === 'sample' && texts.includes(x.id.slice(4));
+    t.oncomplete = () => { r.result.close(); res([...p.result.filter(id => !docs.has(id)).map(id => 'progetto ' + id), ...a.result.filter(x => x.docId && !docs.has(x.docId) && !cited(x)).map(x => x.kind + ' ' + x.id)]); };
   };
 }));
 

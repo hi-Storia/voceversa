@@ -5,6 +5,9 @@ import { uiText } from './i18n.js';
 //   projects  { docId, ...progetto }   metadati della partitura e delle take
 //   audio     { id, blob, mime, duration, name, kind, created, docId }
 //             (anche immagini e note a voce del diario: kind «diario-…»)
+//             docId è il documento con cui il file è arrivato; i suoni della
+//             Biblioteca non ne hanno uno. Un suono («smp-…») può servire
+//             anche ad altri documenti: vedi dropSounds.
 // Ogni scrittura si considera riuscita solo a transazione completata: in caso
 // di errore (spazio esaurito, archivio bloccato) l'eccezione arriva al
 // chiamante, che non mostra conferme.
@@ -84,9 +87,13 @@ export async function getProject(docId) {
     }
   }
 }
-// Anche durante Annulla la traccia e i suoi allegati devono tornare insieme.
+// Anche durante Annulla la traccia e i suoi allegati devono tornare insieme, e un archivio aperto porta i suoi suoni con
+// il progetto che li cita. Un file che c'è già non si riscrive: un suono può essere della Biblioteca o di un altro documento.
 export const putProject = (project, files = []) => unlessDeleted(project.docId, () => tx('projects', 'readwrite', s => {
-  for (const file of files) s.transaction.objectStore('audio').put(file);
+  for (const file of files) {
+    const audio = s.transaction.objectStore('audio');
+    audio.getKey(file.id).onsuccess = e => { if (!e.target.result) audio.put(file); };
+  }
   return s.put({ ...project, modified: Date.now() });
 }, files.length ? ['audio'] : []));
 export const listProjects = () => tx('projects', 'readonly', s => s.getAll());
@@ -120,16 +127,40 @@ export function pruneDiary(docId) {
   return navigator.locks ? navigator.locks.request(docLock(docId), { ifAvailable: true }, lock => lock && prune()) : prune();
 }
 
+const isSound = id => id.startsWith('smp-');
 export async function deleteProject(docId) {
   markDeleted(docId); // subito, prima di ogni attesa
   const audio = await tx('audio', 'readonly', s => s.index('docId').getAllKeys(docId));
   await open().then(db => new Promise((resolve, reject) => {
     const t = db.transaction(['projects', 'audio'], 'readwrite');
     t.objectStore('projects').delete(docId);
-    for (const k of audio || []) t.objectStore('audio').delete(k);
+    for (const k of audio || []) if (!isSound(k)) t.objectStore('audio').delete(k);
     t.oncomplete = resolve; t.onerror = () => reject(t.error); t.onabort = () => reject(t.error);
   }));
+  await dropSounds();
 }
+
+/**
+ * I suoni arrivati con un documento che non c'è più restano finché un progetto li cita, in qualunque punto: chi apre un
+ * archivio riusa il suono che c'è già, quindi lo stesso file può servire a più documenti. Se un progetto non si legge
+ * non si sa che cosa cita: la transazione si annulla da sé, e restano tutti. Si guardano tutti, non solo quelli del
+ * documento appena eliminato: ciò che è rimasto per un altro documento, o nel dubbio, se ne va quando non serve più.
+ */
+const dropSounds = () => tx('projects', 'readwrite', projects => {
+  const audio = projects.transaction.objectStore('audio'), left = [];
+  let docs;
+  projects.getAllKeys().onsuccess = e => { docs = e.target.result; };
+  audio.index('docId').openKeyCursor().onsuccess = ({ target: { result: c } }) => {
+    if (c) {
+      if (isSound(c.primaryKey) && !docs.includes(c.key)) left.push(c.primaryKey);
+      c.continue();
+    } else if (left.length) projects.getAll().onsuccess = e => {
+      const text = JSON.stringify(e.target.result);
+      const cited = id => text.includes(JSON.stringify(id)) || text.includes(JSON.stringify('sample:' + id));
+      for (const id of left) if (!cited(id.slice(4))) audio.delete(id);
+    };
+  };
+}, ['audio']);
 
 // ------------------------------------------------------------------ eliminazioni in sospeso
 // L'audio eliminato dalla persona resta finché si può annullare, cioè finché il suo documento è
