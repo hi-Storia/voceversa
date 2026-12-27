@@ -40,7 +40,7 @@ export default defineConfig({
     },
     {
       name: 'dist',
-      testMatch: /(core|edition|layout|update|studio|focus-race|montage|consolidation|persistence|post|ui3|nav|partitura|segmentazione|delimitati|regia|continuita|copione|segnaposto|divisione|margine|registrazione|appunti|appunti-registrazione|montaggio-ui|biblioteca|inviluppo|rifinitura|riferimenti|sincronizzazione|asse|raccolta|i18n|diario|diario-domande|prima-del-progetto|elimina-documento|diario-documento|diario-bozza|progetto-illeggibile|suono-condiviso|diario-allegati|cambio-documento)\.spec\.mjs/,
+      testMatch: /(core|edition|layout|update|studio|focus-race|montage|consolidation|persistence|post|ui3|nav|partitura|segmentazione|delimitati|regia|continuita|copione|segnaposto|divisione|margine|registrazione|appunti|appunti-registrazione|montaggio-ui|biblioteca|inviluppo|rifinitura|riferimenti|sincronizzazione|asse|raccolta|i18n|diario|diario-domande|prima-del-progetto|elimina-documento|diario-documento|diario-bozza|progetto-illeggibile|suono-condiviso|diario-allegati|cambio-documento|salvataggi-insieme)\.spec\.mjs/,
       use: { baseURL: `http://localhost:${DIST_PORT}/scrittura/` }
     },
     // Altri motori: la stessa build e un sottoinsieme della suite. WebKit su
@@ -57,7 +57,7 @@ export default defineConfig({
     {
       // Microfono simulato da Chromium: permessi concessi, segnale sintetico.
       name: 'studio-mic',
-      testMatch: /(studio-mic|consecutiva|appunti-mic|diario-mic|elimina-documento-mic|voce-non-salvata-mic)\.spec\.mjs/,
+      testMatch: /(studio-mic|consecutiva|appunti-mic|diario-mic|elimina-documento-mic|voce-non-salvata-mic|salvataggi-insieme-mic)\.spec\.mjs/,
       use: {
         baseURL: `http://localhost:${DIST_PORT}/scrittura/`,
         permissions: ['microphone'],

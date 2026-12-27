@@ -10,7 +10,7 @@ import { uiText } from './i18n.js';
 // Le regole stanno in model.js (uniformazione) e audio.js (grafo): ascolto
 // ed esportazione le applicano allo stesso modo.
 
-import { S, $, h, core, sicon, fmtDb, M, A, store, persist, compose, loadBuffers, fetchBytes, latest } from './shared.js';
+import { S, $, h, core, sicon, fmtDb, M, A, store, persist, compose, loadBuffers, fetchBytes, inTurn } from './shared.js';
 import { measure, normalizationGain, NORM_MAX_GAIN_DB } from './loudness.js';
 
 export const MEASURE_RATE = 48000; // la norma BS.1770 è definita a 48 kHz
@@ -33,12 +33,7 @@ export async function measureBuffer(buffer) {
  * Scrive una misura nel suo progetto. Misurando si può aver lasciato il documento, ed esserci tornati: il progetto di allora,
  * salvato adesso, cancellerebbe ciò che si è fatto dopo. Se non si legge, si misurerà di nuovo.
  */
-async function keep(project, write) {
-  const now = await latest(project).catch(() => null);
-  if (!now) return;
-  write(now);
-  persist(now);
-}
+const keep = (project, write) => inTurn(project, now => { write(now); persist(now); }).catch(() => {});
 
 /** Loudness delle take che non l'hanno ancora (progetti delle iterazioni precedenti). */
 export async function ensureTakeLoudness(project) {

@@ -368,7 +368,7 @@ export async function whenReady(ok = ready) {
 /**
  * Il progetto su cui scrivere ciò che si è preparato aspettando. Di solito è quello dato; ma se intanto si è lasciato il
  * documento, e magari ci si è tornati, il progetto è stato riletto: scritta sul primo, la modifica (o ciò che si è fatto
- * dopo) sparirebbe al salvataggio seguente.
+ * dopo) sparirebbe al salvataggio seguente. Chi scrive passa da inTurn.
  */
 export async function latest(project) {
   const { docId } = project;
@@ -379,6 +379,18 @@ export async function latest(project) {
     const p = await store.getProject(docId);
     if (docId !== core.docs.currentId) return p ? M.upgradeProject(p) : project; // riaperto proprio adesso: si ricomincia
   }
+}
+const turns = new Map(); // docId → l'ultima modifica chiesta per quel documento (inTurn)
+/**
+ * Scrive nel progetto (latest) ciò che si è preparato aspettando: una take, una traccia del Diario, una misura. Una modifica
+ * alla volta per documento: di uno già lasciato ognuno legge una copia e la riscrive intera, e di due cominciate insieme
+ * resterebbe solo l'ultima. write finisce quando ciò che ha scritto è confermato, o tolto perché non ci si è riusciti, o in
+ * coda (persist): solo allora comincia la seguente. Chi cambia documento non aspetta. Dentro write non si chiede un altro turno.
+ */
+export function inTurn(project, write) {
+  const { docId } = project, job = Promise.resolve(turns.get(docId)).then(async () => write(await latest(project)));
+  turns.set(docId, job.then(() => {}, () => {}));
+  return job;
 }
 
 /** Una modifica del testo mentre si aspetta il progetto. */

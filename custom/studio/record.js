@@ -5,7 +5,7 @@ import { uiText } from './i18n.js';
 // Le registrazioni originali non vengono mai modificate: volume, tagli e
 // dissolvenze si applicano nel montaggio.
 
-import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, latest, ready, here, tooLate, download } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, inTurn, ready, here, tooLate, download } from './shared.js';
 import { cueSummary } from './score.js';
 import { notesOfBrano } from './notes.js';
 import { measureBuffer } from './post.js';
@@ -916,16 +916,19 @@ async function saveTake(blob, { brano, hash, text, source, mime, name, project =
   try {
     await HSW.trackSave(uiText('Registrazioni'), (async () => {
     await store.putAudio({ id: audioId, docId: project.docId, blob, mime: (blob.type || mime || '').split(';')[0] || mime, duration: buffer.duration, name, kind: 'take', created: take.created });
-    project = await latest(project); // leggendo il file si può aver lasciato il documento, ed esserci tornati
-    project.takes.push(take);
-    if (!project.selectedTakes[brano]) project.selectedTakes[brano] = take.id;
-    if (!gone()) await store.putProject(project);
+    await inTurn(project, async now => { // leggendo il file si può aver lasciato il documento, ed esserci tornati
+      now.takes.push(take);
+      if (!now.selectedTakes[brano]) now.selectedTakes[brano] = take.id;
+      try { if (!gone()) await store.putProject(now); } catch (e) { // si toglie subito: la modifica seguente la salverebbe senza il suo file
+        now.takes = now.takes.filter(t => t.id !== take.id);
+        if (now.selectedTakes[brano] === take.id) delete now.selectedTakes[brano]; // altrimenti la prossima non si sceglierebbe da sé
+        throw e;
+      }
+    });
     })());
     if (gone()) return dropped;
     store.requestPersistence();
   } catch (e) {
-    project.takes = project.takes.filter(t => t.id !== take.id);
-    if (project.selectedTakes[brano] === take.id) delete project.selectedTakes[brano]; // altrimenti la prossima non si sceglierebbe da sé
     store.deleteAudio(audioId).catch(() => {}); // senza la sua take non lo citerebbe nessuno
     const why = e.message || e.name;
     return unsaved(quiet ? uiText('scrittura non riuscita (') + why + ')' : why);

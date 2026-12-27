@@ -33,7 +33,7 @@ import { uiText } from './i18n.js';
 //   - il diario non entra nel testo, nella Partitura, nella composizione né
 //     nell'audio esportato.
 
-import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, unread, unreadBox, latest } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, unread, unreadBox, inTurn } from './shared.js';
 import { selection, excerpt } from './score.js';
 import { recPrefs, stopTakeAudio, stopMonitor } from './record.js';
 import { ask } from './library.js';
@@ -49,7 +49,7 @@ const D = {
   open: false,
   early: null,         // documento per cui si è aperto il diario prima che arrivasse il progetto
   drafts: new Map(),   // bozze per documento: cambiare documento non le perde
-  removed: null,       // ultima traccia eliminata: { docId, entry, index }
+  removed: null,       // ultima traccia eliminata: { docId, entry, index, files }; saving: la si sta rimettendo; asked: «Annulla» premuto
   later: new Map(),    // ripensamenti in corso, uno per traccia (laterKey): { docId, entry, text }
   message: null,       // esito dell'ultima operazione: { kind, text }
   fresh: null,         // traccia appena salvata (da portare in vista)
@@ -477,23 +477,26 @@ function addAuthor(d) {
   d.authorInput = '';
 }
 /**
- * Scrive il progetto con la modifica al diario. Riuscito solo a scrittura confermata:
- * progetto e allegati sono nella stessa transazione, anche quando si annulla. needs: file già scritti, che devono esserci.
+ * Scrive il progetto con la modifica al diario, quando è il suo turno (inTurn): intanto si può aver lasciato il documento, ed
+ * esserci tornati, quindi change riceve le tracce di quel momento. Riuscito solo a scrittura confermata: progetto e allegati sono
+ * nella stessa transazione, anche quando si annulla. needs: file già scritti, che devono esserci. Restituisce il progetto scritto.
  */
 async function commit(change, files = [], project = S.project, needs = []) {
-  const before = (project.diary || []).slice(), virtual = project._virtual;
-  await HSW.trackSave(SAVE, (async () => {
+  const written = await HSW.trackSave(SAVE, inTurn(project, async now => {
+    const before = (now.diary || []).slice(), virtual = now._virtual;
     try {
-      project.diary = change(before.slice());
-      delete project._virtual; // un documento con il solo diario ha qualcosa da conservare
-      await store.putProject(project, files, needs);
+      now.diary = change(before.slice());
+      delete now._virtual; // un documento con il solo diario ha qualcosa da conservare
+      await store.putProject(now, files, needs);
     } catch (e) {
-      project.diary = before;
-      if (virtual) project._virtual = true;
-      throw e;
+      now.diary = before;
+      if (virtual) now._virtual = true;
+      if (!store.isDeleted(now.docId)) throw e; // con il documento se ne sono andate le tracce, e la bozza: non c'è nulla da salvare
     }
-  })());
+    return now;
+  }));
   store.requestPersistence();
+  return written;
 }
 const strip = m => { const { blob, url, ...rest } = m; return rest; };
 async function save() {
@@ -514,29 +517,30 @@ async function save() {
       finish(d.docId, canSave(d) ? uiText`${why} La traccia non è ancora salvata: salvala così com’è, oppure riprova.` : why, 'text');
       return;
     }
-    const project = await latest(mine); // aspettando si può aver lasciato il documento, ed esserci tornati
-    if (store.isDeleted(project.docId)) { syncDirty(); return; } // con il documento se n'è andata anche la bozza
     for (const [k, kind] of [['image', 'diario-immagine'], ['audio', 'diario-audio']]) {
       const m = d[k];
       if (!m) continue;
       const fid = m.id || M.uid('d');
       // Anche quello di una traccia corretta: di solito c'è già, e non si riscrive; se intanto è stato cancellato torna.
-      if (m.blob) files.push({ id: fid, docId: project.docId, blob: m.blob, mime: m.mime, duration: m.duration || 0, name: '', kind, created: Date.now() });
+      if (m.blob) files.push({ id: fid, docId: mine.docId, blob: m.blob, mime: m.mime, duration: m.duration || 0, name: '', kind, created: Date.now() });
       else needs.push(fid);
       media[k] = strip({ ...m, id: fid });
     }
-    const old = d.editing && (project.diary || []).find(e => e.id === d.editing);
-    id = old ? old.id : M.uid('d');
-    const { image, audio, attachments, ...keep } = old || {};
     const copies = JSON.parse(JSON.stringify(d.attachments.filter(kept)));
     for (const a of copies) { // nell'ordine della scheda, non in quello in cui si è risposto
       const order = sheetOf(a).steps.map(s => s.key), at = x => (order.includes(x.key) ? order.indexOf(x.key) : order.length);
       a.answers = (a.answers || []).filter(x => x.a.trim()).map(x => ({ ...x, a: x.a.trim() })).sort((x, y) => at(x) - at(y));
       if (!a.answers.length) delete a.answers;
     }
-    const entry = { ...keep, id, createdAt: old ? old.createdAt : now, ...(old ? { modifiedAt: now } : {}), authors: [...d.authors], text: d.text.trim(), ...media,
-      ...(copies.length ? { attachments: copies } : {}) };
-    await commit(entries => (old ? entries.map(e => (e.id === id ? entry : e)) : [...entries, entry]), files, project, needs);
+    let old;
+    const project = await commit(entries => {
+      old = d.editing && entries.find(e => e.id === d.editing);
+      id = old ? old.id : M.uid('d');
+      const { image, audio, attachments, ...keep } = old || {};
+      const entry = { ...keep, id, createdAt: old ? old.createdAt : now, ...(old ? { modifiedAt: now } : {}), authors: [...d.authors], text: d.text.trim(), ...media,
+        ...(copies.length ? { attachments: copies } : {}) };
+      return old ? entries.map(e => (e.id === id ? entry : e)) : [...entries, entry];
+    }, files, mine, needs);
     // I file sostituiti si cancellano lasciando il documento; se lo si è già lasciato, alla prossima apertura (pruneDiary).
     if (old) for (const k of ['image', 'audio']) if (old[k] && (!media[k] || media[k].id !== old[k].id)) (project.pendingAudioDelete = project.pendingAudioDelete || []).push(old[k].id);
     dropDraft(d);
@@ -570,8 +574,8 @@ async function cancelDraft() {
 }
 /** Eliminare si può sempre, e si può annullare finché si resta nel documento. */
 async function removeEntry(e) {
-  const index = list().indexOf(e), project = S.project;
-  let error = '';
+  const project = S.project;
+  let error = '', index, entry;
   try {
     // Anche senza Web Locks (HTTP) un'altra scheda può fare pulizia. Teniamo
     // i Blob della sola traccia annullabile finché si resta nel documento.
@@ -579,24 +583,34 @@ async function removeEntry(e) {
     if (S.project !== project) return;
     // Prima di scrivere, così l'elenco si salva con la traccia tolta: se una bozza usa ancora i file, si cancellano dopo di lei.
     for (const m of [e.image, e.audio]) if (m && m.id) S.pendingAudioDelete.push(m.id);
-    await commit(entries => entries.filter(x => x.id !== e.id));
-    if (S.project !== project) return;
-    D.removed = { docId: S.docId, entry: e, index, files: files.filter(f => f && f.docId === project.docId) };
-    D.later.delete(laterKey(e.id));
+    await commit(entries => { index = entries.findIndex(x => x.id === e.id); entry = entries[index]; return entries.filter(x => x !== entry); });
+    if (entry && S.project === project) { // con il cestino premuto due volte la seconda non trova più nulla, e si annulla la prima
+      D.removed = { docId: S.docId, entry, index, files: files.filter(f => f && f.docId === project.docId) };
+      D.later.delete(laterKey(e.id));
+    }
   } catch (err) { error = uiText`Eliminazione non riuscita: ${err.message || err}`; }
   finish(project.docId, error, 'undo');
 }
+/**
+ * Premuto due volte ne vale una: finché la traccia non è riscritta la seconda la rimetterebbe di nuovo. Se non riesce si
+ * riprova, anche dopo essere usciti dal documento: di solito manca spazio, e lo si libera altrove (leaveDiaryDoc).
+ */
 async function restoreEntry() {
   const r = D.removed;
-  if (!r || r.docId !== S.docId) return;
+  if (!r || r.docId !== S.docId || r.saving) return;
   let error = '';
+  r.saving = r.asked = true;
   try {
-    await commit(entries => { entries.splice(Math.min(r.index, entries.length), 0, r.entry); return entries; }, r.files);
-    if (D.removed !== r) return;
+    await commit(entries => {
+      if (!entries.some(e => e.id === r.entry.id)) entries.splice(Math.min(r.index, entries.length), 0, r.entry);
+      return entries;
+    }, r.files);
     for (const m of [r.entry.image, r.entry.audio]) if (m) S.pendingAudioDelete = S.pendingAudioDelete.filter(id => id !== m.id);
-    D.removed = null; D.fresh = r.entry.id;
+    if (D.removed === r) D.removed = null;
+    D.fresh = r.entry.id;
   } catch (err) { error = uiText`Ripristino non riuscito: ${err.message || err}`; }
-  finish(r.docId, error, 'entry-' + r.entry.id);
+  r.saving = false;
+  finish(r.docId, error, error ? 'undo' : 'entry-' + r.entry.id);
 }
 /**
  * Ripensamento: una riga con la sua data, sotto la traccia. Ciò che si pensava allora resta. Se ne possono scrivere
@@ -1096,8 +1110,8 @@ export function buildDiary() {
   let timer = null;
   document.addEventListener('selectionchange', () => { if (!D.open || S.view !== 'scrittura') return; clearTimeout(timer); timer = setTimeout(refreshTools, 200); });
   // Documenti eliminati: con il documento se ne vanno anche la bozza e le immagini in memoria.
-  document.addEventListener('hsw:docdeleted', e => { const d = D.drafts.get(e.detail.id); if (d) dropDraft(d); for (const [k, l] of D.later) if (l.docId === e.detail.id) D.later.delete(k); if (prefs().no[e.detail.id]) setPrefs(p => { delete p.no[e.detail.id]; }); syncDirty(); });
-  document.addEventListener('hsw:alldeleted', () => { for (const d of [...D.drafts.values()]) dropDraft(d); D.later.clear(); if (Object.keys(prefs().no).length) setPrefs(p => { p.no = {}; }); syncDirty(); });
+  document.addEventListener('hsw:docdeleted', e => { const d = D.drafts.get(e.detail.id); if (d) dropDraft(d); if (D.removed?.docId === e.detail.id) D.removed = null; for (const [k, l] of D.later) if (l.docId === e.detail.id) D.later.delete(k); if (prefs().no[e.detail.id]) setPrefs(p => { delete p.no[e.detail.id]; }); syncDirty(); });
+  document.addEventListener('hsw:alldeleted', () => { for (const d of [...D.drafts.values()]) dropDraft(d); D.removed = null; D.later.clear(); if (Object.keys(prefs().no).length) setPrefs(p => { p.no = {}; }); syncDirty(); });
 }
 /** Si lascia un documento: gli ascolti e gli indirizzi locali erano suoi (le bozze restano). */
 export function leaveDiaryDoc() {
@@ -1106,5 +1120,6 @@ export function leaveDiaryDoc() {
   const r = $('#hsDiaryReader'); if (r) r.remove();
   for (const u of D.urls.values()) URL.revokeObjectURL(u);
   D.urls.clear();
-  D.removed = null; D.message = null; D.fresh = null;
+  if (!D.removed?.asked) D.removed = null;
+  D.message = null; D.fresh = null;
 }
