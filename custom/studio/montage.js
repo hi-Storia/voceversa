@@ -1686,12 +1686,22 @@ function togglePlay() { if (S.player && !S.player.ended) { stopPlayback(); S.mon
  *   { kind: 'solo', id, track }        solo il materiale della clip, con il suo volume,
  *                                      le dissolvenze e la curva, senza le altre clip.
  * Sono modi dell'ascolto: non cambiano il progetto né l'esportazione.
+ * Preparandolo si può averlo fermato, averne chiesto un altro, aver cambiato vista o documento: allora non parte.
  */
 export async function startPlayback(from = 0, until, listen = null) {
   stopPlayback();
+  const mine = S.starting = {};
+  let busy = null;
+  const say = m => { setMixStatus(m, 'busy'); busy = S.montage.status; };
+  const dropped = () => {
+    if (S.starting === mine) return false;
+    if (busy && S.montage.status === busy) setMixStatus('');
+    return true;
+  };
   S.montage.listen = listen;
   // Confronto: la stessa composizione senza alcun trattamento.
-  let tl = S.montage.bypass ? compose({ bypassPost: true }) : await ensureNormalization(m => setMixStatus(m, 'busy'));
+  let tl = S.montage.bypass ? compose({ bypassPost: true }) : await ensureNormalization(say);
+  if (dropped()) return;
   // Confronto mentre si disegna la curva di un ambiente: solo l'ascolto, mai il progetto o l'esportazione.
   if (S.montage.noDuck && tl.post && tl.post.duck) tl = { ...tl, post: { ...tl.post, duck: false } };
   // Anteprima di «Adatta alla voce» nella vista «Proposta»: si ascolta la curva proposta (solo l'ascolto).
@@ -1701,8 +1711,9 @@ export async function startPlayback(from = 0, until, listen = null) {
   // Solo la clip: il volume della sua traccia, anche se la traccia è silenziata o un'altra è in «solo».
   const gainOf = solo ? (t => (t === listen.track ? S.project.mix[t] : 0)) : effectiveTrackGain;
   try {
-    setMixStatus(uiText('Preparo l\'ascolto…'), 'busy');
+    say(uiText('Preparo l\'ascolto…'));
     const bufs = await ensureBuffers(tl);
+    if (dropped()) return;
     S.montage.peakHold = 0; S.montage.clipped = false;
     S.player = A.play(tl, bufs, from, gainOf, until);
     setMixStatus('');
@@ -1725,7 +1736,7 @@ export async function startPlayback(from = 0, until, listen = null) {
       S.raf = requestAnimationFrame(tick);
     };
     S.raf = requestAnimationFrame(tick);
-  } catch (e) { setMixStatus(uiText('Impossibile ascoltare: ') + e.message, 'error'); }
+  } catch (e) { if (!dropped()) setMixStatus(uiText('Impossibile ascoltare: ') + e.message, 'error'); }
 }
 /** «Ascolta da qui»: la composizione dall'inizio della clip, fino alla fine. */
 function playClip(c) { S.seek = c.start; startPlayback(c.start); }

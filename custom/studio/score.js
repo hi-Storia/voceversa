@@ -1099,38 +1099,43 @@ function guardForm(next) {
  * documento o ambiente, rimuovere il brano, svuotare la Partitura), in una
  * finestra: Salva e continua, Scarta e continua, Annulla.
  */
-export function guardDraft(next, what = uiText('continuare')) {
+export function guardDraft(next, what = uiText('continuare'), stay = null) {
   const c = S.editingCue;
   if (!c) { next(); return; }
   if (!formDirty()) { S.editingCue = null; S.formGuard = null; next(); return; }
   const b = S.resolved.brani.find(x => x.id === c.brano);
   const T = M.CUE_TYPES[c.type] || { label: uiText('Indicazione') };
   draftDialog(uiText`C'è una modifica non salvata${b ? uiText` nel brano ${b.letter}` : ''}: ${T.label.toLowerCase()} «${cueSummary(c).title}». Prima di ${what}, vuoi salvarla o scartarla?`,
-    commitDraft, () => { S.editingCue = null; S.formGuard = null; }, next);
+    commitDraft, () => { S.editingCue = null; S.formGuard = null; }, next, stay);
 }
 /**
  * Finestra «Modifica non salvata» (la stessa per indicazioni e appunti):
  * Salva e continua, Scarta e continua, Annulla. save() restituisce true se ha salvato.
+ * Con stay compare da sola, mentre si sta scrivendo (si è finito di leggere un file): si chiude solo con i suoi pulsanti,
+ * e nessuno è già scelto, perché uno Spazio o un Invio battuto in quel momento deciderebbe. Se non si continua, comunque
+ * si sia chiusa, si chiama stay.
  */
-export function draftDialog(message, save, discard, next) {
+export function draftDialog(message, save, discard, next, stay = null) {
   closeDraftDialog();
+  const decided = () => { dlg.undecided = null; closeDraftDialog(); };
   const go = h('button', { class: 'btn btn-primary', type: 'button', id: 'hsDraftSave' }, uiText('Salva e continua'));
-  const dlg = h('div', { class: 'modal open hs-export', id: 'hsDraftDlg', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'hsDraftTitle' },
-    h('div', { class: 'modal-backdrop', onclick: closeDraftDialog }),
-    h('div', { class: 'modal-content' },
+  const dlg = h('div', { class: 'modal open hs-export', id: 'hsDraftDlg', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'hsDraftTitle', 'aria-describedby': 'hsDraftText' },
+    h('div', { class: 'modal-backdrop', onclick: () => { if (!stay) closeDraftDialog(); } }),
+    h('div', { class: 'modal-content', tabindex: stay ? '-1' : null },
       h('div', { class: 'modal-header' }, h('h3', { id: 'hsDraftTitle' }, uiText('Modifica non salvata')), h('button', { class: 'icon-btn', type: 'button', 'aria-label': uiText('Chiudi'), onclick: closeDraftDialog }, '✕')),
       h('div', { class: 'modal-body' },
-        h('p', {}, message)),
+        h('p', { id: 'hsDraftText' }, message)),
       h('div', { class: 'modal-footer' },
         h('button', { class: 'btn btn-secondary', type: 'button', id: 'hsDraftCancel', onclick: closeDraftDialog }, uiText('Annulla')),
-        h('button', { class: 'btn btn-secondary', type: 'button', id: 'hsDraftDiscard', onclick: () => { closeDraftDialog(); discard(); hooks.refresh(); next(); } }, uiText('Scarta e continua')),
+        h('button', { class: 'btn btn-secondary', type: 'button', id: 'hsDraftDiscard', onclick: () => { decided(); discard(); hooks.refresh(); next(); } }, uiText('Scarta e continua')),
         go)));
-  go.addEventListener('click', () => { closeDraftDialog(); if (save()) next(); });
-  dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeDraftDialog(); } });
+  dlg.undecided = stay;
+  go.addEventListener('click', () => { decided(); if (save()) next(); else if (stay) stay(); });
+  dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); if (!stay) closeDraftDialog(); } });
   document.getElementById('app').append(dlg);
-  setTimeout(() => go.focus(), 30);
+  setTimeout(() => (stay ? dlg.querySelector('.modal-content') : go).focus(), 30);
 }
-function closeDraftDialog() { const d = $('#hsDraftDlg'); if (d) d.remove(); }
+function closeDraftDialog() { const d = $('#hsDraftDlg'); if (!d) return; d.remove(); if (d.undecided) d.undecided(); }
 /**
  * Cambiando documento: le finestre aperte chiedono ancora che cosa fare dei brani di quello di prima, e un pulsante tenuto
  * premuto era suo. Il pannello nuovo non aspetta che lo si lasci: il clic varrebbe per l'altro documento.

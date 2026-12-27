@@ -211,8 +211,9 @@ test('un archivio che non si riesce ad aprire, insieme a un altro o dopo: l’al
   await hold(page, 'audio');
   await pick(page, files.stazione);
   await expect.poll(() => held(page, 'audio')).toBe(1);
-  await pick(page, files.mercato);
-  await expect.poll(() => held(page, 'audio')).toBe(2);
+  await pick(page, files.mercato); // aspetta che il primo abbia finito, comunque vada (apertura-lenta.spec.mjs)
+  await page.waitForTimeout(300);
+  expect(await held(page, 'audio')).toBe(1);
   await release(page, 'audio');
   await expect.poll(async () => (await notices(page)).filter(n => /aperto/i.test(n))).toHaveLength(2);
   expect(await errors()).toEqual([failed]);

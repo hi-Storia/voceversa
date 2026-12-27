@@ -48,6 +48,7 @@ export const S = {
   monitor: null,
   // ascolto
   player: null,
+  starting: null,        // l'ascolto che si sta preparando (suoni da leggere, volume da misurare): se lo si ferma, o se ne chiede un altro, non è più lui
   preview: null,
   seek: 0,
   timeline: null,
@@ -233,6 +234,9 @@ export function persist(project = S.project) {
 }
 async function saveProject(project) {
   if (window.__hsSaveDelay) await new Promise(r => setTimeout(r, window.__hsSaveDelay)); // solo per i test
+  return alone(project.docId, () => saveNow(project));
+}
+async function saveNow(project) {
   if (store.isDeleted(project.docId)) return; // eliminato mentre il salvataggio era in coda: non c'è più nulla da salvare
   // Un documento usato solo per scrivere non crea dati di Studio: il
   // progetto resta in memoria finché non contiene qualcosa.
@@ -248,6 +252,16 @@ async function saveProject(project) {
     core.notify('error', uiText('Partitura NON salvata: ') + e.message);
     throw e;
   }
+}
+const writes = new Map(); // docId → chi sta scrivendo il suo progetto adesso
+/**
+ * Il progetto di un documento lo scrive uno alla volta: chi vi aggiunge una take o una traccia, e la toglie se non ci riesce, e
+ * persist, che lo salva com'è in quel momento. Nel mezzo citerebbe un file che poi non c'è. Dentro write non si aspetta un salvataggio.
+ */
+function alone(docId, write) {
+  const job = Promise.resolve(writes.get(docId)).then(write);
+  writes.set(docId, job.then(() => {}, () => {}));
+  return job;
 }
 export const flushSaves = () => saveQueue;
 /** I salvataggi di un documento chiesti fin qui sono finiti, riusciti o no (quelli degli altri possono essere ancora in coda). */
@@ -388,7 +402,7 @@ const turns = new Map(); // docId → l'ultima modifica chiesta per quel documen
  * coda (persist): solo allora comincia la seguente. Chi cambia documento non aspetta. Dentro write non si chiede un altro turno.
  */
 export function inTurn(project, write) {
-  const { docId } = project, job = Promise.resolve(turns.get(docId)).then(async () => write(await latest(project)));
+  const { docId } = project, job = Promise.resolve(turns.get(docId)).then(async () => { const now = await latest(project); return alone(docId, () => write(now)); });
   turns.set(docId, job.then(() => {}, () => {}));
   return job;
 }
@@ -657,6 +671,7 @@ export function compose(opts) {
 export const effectiveTrackGain = tr => M.trackGain(S.project.mix, tr);
 
 export function stopPlayback() {
+  S.starting = S.montage.listen = null; // «Solo clip» e «Ripeti» compresi: il prossimo clic li fa ripartire, non fermare
   if (S.raf) cancelAnimationFrame(S.raf);
   if (S.player) { S.seek = S.player.position(); S.player.stop(); S.player = null; }
 }
@@ -665,19 +680,20 @@ export function stopPreview() {
 }
 
 export async function previewSample(id) {
+  let src = null;
   try {
     stopPreview();
-    const buf = await A.loadBuffer('sample:' + id, fetchBytes);
     const c = A.audioContext();
+    src = S.preview = c.createBufferSource(); // da subito: se mentre si legge si chiude la Biblioteca, o se ne ascolta un altro, non parte più
+    const buf = await A.loadBuffer('sample:' + id, fetchBytes);
     if (c.state === 'suspended') await c.resume();
-    const src = c.createBufferSource();
+    if (S.preview !== src) return;
     src.buffer = buf;
     const g = c.createGain(); g.gain.value = 0.8;
     src.connect(g).connect(c.destination);
     src.start();
     src.stop(c.currentTime + Math.min(buf.duration, 8));
-    S.preview = src;
-  } catch (e) { core.notify('error', uiText('Impossibile ascoltare il campione: ') + e.message); }
+  } catch (e) { if (S.preview === src) core.notify('error', uiText('Impossibile ascoltare il campione: ') + e.message); }
 }
 
 export { M, AN, store, A };

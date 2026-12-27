@@ -1,13 +1,16 @@
 // Due salvataggi insieme sullo stesso documento (27/12/2026). Chi salvava qualcosa di un documento già lasciato leggeva una
 // copia del progetto, vi aggiungeva il suo e la riscriveva intera: di due take, o di una take e una traccia del Diario, restava
 // solo l'ultima, senza avvisi. Sul documento aperto, una scrittura non riuscita restava nel progetto con quella dopo, o ne
-// portava via una riuscita. E «Annulla», premuto due volte, rimetteva due volte la traccia eliminata. Il ritardo lo mette il
-// test (gates.mjs). Gesti reali; si guarda che cosa c'è nell'archivio del browser, nel file .vove e dopo una ricarica.
+// portava via una riuscita; e la Partitura, salvata in quel momento, la teneva: il progetto citava un file che non c'è. L'errore
+// di una traccia non salvata spariva appena riusciva altro. E «Annulla», premuto due volte, rimetteva due volte la traccia
+// eliminata. Il ritardo lo mette il test (gates.mjs). Gesti reali; si guarda che cosa c'è nell'archivio del browser, nel file
+// .vove e dopo una ricarica.
 // Con il microfono: salvataggi-insieme-mic.spec.mjs.
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { openApp, projectLoaded, selectDocByTitle, deleteDoc, deleteAll, download, recordNotices, notices } from './helpers.mjs';
-import { openDemo, openPanel, view, importVoice, exportMenu, studioState, withoutDoc } from './studio-helpers.mjs';
+import { openDemo, openBrano, openPanel, view, importVoice, exportMenu, studioState, withoutDoc } from './studio-helpers.mjs';
+import { clickAfter } from './cupolotta.mjs';
 import { toneWav } from './audio-fixtures.mjs';
 import { gates, hold, release, held } from './gates.mjs';
 
@@ -283,6 +286,208 @@ test('una traccia non si riesce a salvare, e intanto se ne ripensa un’altra: i
   await openDiary(page);
   await expect(page.locator('.hs-dy-entry')).toHaveCount(2);
   await expect(entry(page, 'La prima').locator('.hs-dy-later')).toContainText('Ripensandoci');
+});
+
+/** Le indicazioni della piazza, com'è scritta nell'archivio. */
+const cues = async page => (await read(page)).p.cues.length;
+/** Toglie dalla Partitura la prima indicazione del brano B: si salva da sé. */
+async function dropCue(page) {
+  await view(page, 'scrittura');
+  await (await openBrano(page, 1)).locator('.hs-cue .hs-danger').first().click();
+}
+async function dropTake(page, name) {
+  await page.locator(`.hs-take button[aria-label^="Elimina la take ${name}"]`).click();
+  await page.locator('#confirmOk').click();
+}
+const bringSlow = async (page, name) => { // una voce per il brano A, che non si riuscirà a scrivere (fail)
+  await full(page, name, true);
+  await page.locator('.hs-rec-item').first().click();
+  await page.locator('#hsImportAudio').setInputFiles({ name: name + '.wav', mimeType: 'audio/wav', buffer: toneWav(440, 1) });
+  await page.waitForFunction(() => window.__writing);
+};
+// Che cosa si sta scrivendo e non riesce, e che cosa intanto salva il progetto: che cosa resta nell'archivio.
+const MEANWHILE = {
+  'una take non si riesce a scrivere, e intanto si toglie un’indicazione': {
+    begin: page => bringSlow(page, 'la B'), meanwhile: dropCue, unsaved: page => expect(page.locator('#hsAsk')).toContainText(FULL), cues: 12
+  },
+  'una traccia con la foto non si riesce a scrivere, e intanto si scrive nel foglio': {
+    begin: async page => { await full(page, 'Oggi in piazza', true); await trace(page, 'Oggi in piazza', true); await page.waitForFunction(() => window.__writing); },
+    meanwhile: async page => { await view(page, 'scrittura'); await clickAfter(page, 'come tante altre'); await page.keyboard.type(' davvero'); await page.waitForTimeout(600); }, // si salva dopo 400 ms
+    unsaved: page => expect(page.locator('#hsDyMsg')).toContainText('NON è stata salvata')
+  },
+  'una take non si riesce a scrivere, e intanto se ne elimina un’altra': {
+    begin: page => bringSlow(page, 'la B'), left: { takes: [], chosen: [] }, unsaved: page => expect(page.locator('#hsAsk')).toContainText(FULL),
+    meanwhile: async page => { await dropTake(page, 'la A'); await page.waitForTimeout(200); }
+  }
+};
+for (const [name, { begin, meanwhile, unsaved, left = { takes: ['la A'], chosen: ['la A'] }, cues: kept = 13 }] of Object.entries(MEANWHILE)) {
+  test(`${name}: nel progetto non resta un file che non c’è`, async ({ page }) => {
+    await start(page);
+    await importVoice(page, 0, 330, 1, 'la A.wav');
+    await saved(page);
+    await begin(page);
+    await meanwhile(page);
+    await fail(page);
+    await unsaved(page);
+    await holds(page, left);
+    expect(await cues(page)).toBe(kept);
+    page.on('dialog', d => d.accept()); // la bozza, o la voce da scaricare, sono ancora qui: ricaricando si chiede
+    await page.reload();
+    await projectLoaded(page);
+    await holds(page, left);
+    await shows(page, left.takes.length);
+    expect(await cues(page)).toBe(kept);
+  });
+}
+
+test('una take si sta scrivendo, si toglie un’indicazione, e la take che aspetta non riesce: restano la prima e la modifica', async ({ page }) => {
+  await start(page);
+  await hold(page, 'write');
+  await page.locator('.hs-rec-item').first().click();
+  for (const [i, name] of ['la A', 'la B'].entries()) {
+    if (i) await full(page, name);
+    await page.locator('#hsImportAudio').setInputFiles({ name: name + '.wav', mimeType: 'audio/wav', buffer: toneWav(440, 1) });
+    if (!i) await waits(page, 'write', 1);
+  }
+  await expect.poll(async () => (await read(page)).files.length).toBe(2); // il file della seconda c'è già; la take aspetta la prima
+  await dropCue(page);
+  await release(page, 'write');
+  await expect(page.locator('#hsAsk')).toContainText(FULL);
+  await holds(page, { takes: ['la A'], chosen: ['la A'] });
+  await expect.poll(() => cues(page)).toBe(12);
+});
+
+test('una take non si riesce a eliminare: resta com’era, e il salvataggio seguente non la porta via; riprovando se ne va, una volta sola', async ({ page }) => {
+  await start(page);
+  for (const [i, name] of ['la A', 'la B'].entries()) await importVoice(page, 0, 330 + 110 * i, 1, name + '.wav');
+  await saved(page);
+  await full(page, 'la B', true); // la scrittura che toglie l'altra
+  await dropTake(page, 'la A');
+  await page.waitForFunction(() => window.__writing);
+  for (const n of [1, 0]) await page.locator('.hs-rec-item').nth(n).click(); // l'elenco si ridisegna senza di lei
+  await expect(page.locator('.hs-take')).toHaveCount(1);
+  await fail(page);
+  const said = page.locator('#hsRecStatus');
+  await expect(said).toContainText(`Eliminazione non riuscita: ${FULL}`);
+  await expect(page.locator('.hs-take')).toHaveCount(2);
+  await dropCue(page);
+  await saved(page);
+  await holds(page, { takes: ['la A', 'la B'], chosen: ['la A'] });
+  expect((await read(page)).p.pendingAudioDelete).toEqual([]);
+  // Due volte, prima che la si veda sparire: la seconda non trova più nulla, e non ha niente da rimettere se non riuscisse.
+  await shows(page, 2);
+  await hold(page, 'write');
+  await dropTake(page, 'la A');
+  await waits(page, 'write', 1);
+  await dropTake(page, 'la A');
+  await full(page, 'la B');
+  await release(page, 'write');
+  await expect(page.locator('.hs-take')).toHaveCount(1);
+  await expect(said).toHaveText('Take eliminata.');
+  await holds(page, { takes: ['la B'], chosen: ['la B'] });
+});
+
+test('si elimina una take mentre un’altra si sta scrivendo, e si cambia documento: se ne va dal suo, e non lo si dice qui', async ({ page }) => {
+  await start(page);
+  await importVoice(page, 0, 330, 1, 'la A.wav');
+  await saved(page);
+  await hold(page, 'write');
+  await page.locator('#hsImportAudio').setInputFiles({ name: 'la B.wav', mimeType: 'audio/wav', buffer: toneWav(440, 1) });
+  await waits(page, 'write', 1);
+  await dropTake(page, 'la A');
+  await selectDocByTitle(page, BENVENUTO);
+  await release(page, 'write');
+  await holds(page, { takes: ['la B'], chosen: ['la B'] });
+  await saved(page);
+  expect(await page.evaluate(() => (window.HSW.studioApi.state.lastStatus || {}).msg || '')).not.toContain('eliminata');
+  expect(await problems(page)).toEqual([]);
+  await selectDocByTitle(page, PIAZZA);
+  await shows(page, 1);
+});
+
+/** Tutti i messaggi che si leggono nel Diario. */
+const messages = page => page.locator('#hsDiary .hs-dy-msg').evaluateAll(all => all.map(m => m.textContent).filter(Boolean));
+const UNSAVED = `La traccia NON è stata salvata (${FULL}). È ancora qui: riprova.`, RETHOUGHT = `Il ripensamento NON è stato salvato (${FULL}). È ancora qui: riprova.`, KEPT = 'Traccia salvata nel diario.';
+
+test('una traccia non si salva, poi riesce altro: che non è salvata si legge ancora, anche tornando, finché non si salva', async ({ page }) => {
+  await start(page);
+  await trace(page, 'La prima');
+  await expect(entry(page, 'La prima')).toHaveCount(1);
+  await full(page, 'La seconda');
+  await trace(page, 'La seconda');
+  await expect.poll(() => messages(page)).toEqual([UNSAVED]);
+  await expect(page.locator('#hsDyMsg')).toHaveAttribute('role', 'alert');
+  await rethink(page, 'La prima', 'Ripensandoci');
+  await expect(entry(page, 'La prima').locator('.hs-dy-later')).toContainText('Ripensandoci');
+  expect(await messages(page)).toEqual([UNSAVED]);
+  // Si elimina e si rimette un'altra traccia: l'esito si legge accanto, non al suo posto.
+  await entry(page, 'La prima').locator('.hs-danger').first().click();
+  await expect(undo(page)).toBeVisible();
+  expect(await messages(page)).toContain(UNSAVED);
+  await undo(page).click();
+  await expect(entry(page, 'La prima')).toHaveCount(1);
+  expect(await messages(page)).toContain(UNSAVED);
+  // Nell'altro documento non c'è; tornando sì. Cambiata la foto, il motivo può non valere più.
+  await selectDocByTitle(page, BENVENUTO);
+  await expect.poll(() => messages(page)).toEqual([]);
+  await selectDocByTitle(page, PIAZZA);
+  await expect(page.locator('#hsDyText')).toHaveValue('La seconda');
+  expect(await messages(page)).toEqual([UNSAVED]);
+  for (const [words, said] of [['', []], ['La seconda', [UNSAVED]]]) { // svuotata, non c'è niente da salvare
+    await page.locator('#hsDyText').fill(words);
+    await page.locator('#hsDyClose').click();
+    await openDiary(page);
+    expect(await messages(page)).toEqual(said);
+  }
+  await page.locator('#hsDyFile').setInputFiles(await picture(page));
+  await expect(page.locator('.hs-dy-composer .hs-dy-img')).toBeVisible();
+  expect(await messages(page)).toEqual(['La traccia non è ancora salvata.']);
+  await page.locator('#hsDySave').click();
+  await expect(entry(page, 'La seconda').locator('.hs-dy-img')).toBeVisible();
+  expect(await messages(page)).toEqual([KEPT]);
+  await holds(page, { diary: ['La prima + Ripensandoci', 'La seconda'] });
+});
+
+test('una traccia non si salva, si riprova e non riesce ancora, e la si butta via: con lei se ne va il messaggio', async ({ page }) => {
+  await start(page);
+  await full(page, 'La prima');
+  await trace(page, 'La prima');
+  await expect.poll(() => messages(page)).toEqual([UNSAVED]);
+  await full(page, 'La prima', true); // si riprova: finché non si sa, non c'è scritto né sì né no
+  await page.locator('#hsDySave').click();
+  await page.waitForFunction(() => window.__writing);
+  expect(await messages(page)).toEqual([]);
+  await fail(page);
+  await expect.poll(() => messages(page)).toEqual([UNSAVED]);
+  await page.locator('#hsDyCancel').click();
+  await page.locator('#hsAskOk').click();
+  await expect(page.locator('#hsDyText')).toHaveValue('');
+  expect(await messages(page)).toEqual([]);
+  await trace(page, 'Un’altra');
+  await expect.poll(() => messages(page)).toEqual([KEPT]);
+});
+
+test('un ripensamento non si salva, poi si salva una traccia: che non è salvato si legge nel suo modulo, finché non riesce', async ({ page }) => {
+  await start(page);
+  await trace(page, 'La prima');
+  await expect(entry(page, 'La prima')).toHaveCount(1);
+  await full(page, 'La prima');
+  await rethink(page, 'La prima', 'Ripensandoci');
+  await expect.poll(() => messages(page)).toEqual([RETHOUGHT]);
+  await trace(page, 'La seconda');
+  await expect(entry(page, 'La seconda')).toHaveCount(1);
+  expect(await messages(page)).toEqual([KEPT, RETHOUGHT]);
+  await expect(page.locator('.hs-dy-later-form')).toContainText(RETHOUGHT);
+  await full(page, 'La prima', true); // si riprova, e finché non si sa non c'è scritto né sì né no
+  await page.locator('.hs-dy-later-form [type=submit]').click();
+  await page.waitForFunction(() => window.__writing);
+  expect(await messages(page)).toEqual([]);
+  await fail(page);
+  await expect.poll(() => messages(page)).toEqual([RETHOUGHT]);
+  await page.locator('.hs-dy-later-form [type=submit]').click();
+  await expect(entry(page, 'La prima').locator('.hs-dy-later')).toContainText('Ripensandoci');
+  expect(await messages(page)).not.toContain(RETHOUGHT);
+  await holds(page, { diary: ['La prima + Ripensandoci', 'La seconda'] });
 });
 
 // ------------------------------------------------------------------ 3. «Annulla» di una traccia eliminata

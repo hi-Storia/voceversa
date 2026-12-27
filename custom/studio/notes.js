@@ -372,16 +372,16 @@ function guardNoteForm(next) {
   if (S.editingNote._suspended) { const a = $('#hsAside'); if (a) a.scrollTop = 0; }
 }
 /** La stessa decisione per le operazioni fuori dal pannello, nella finestra condivisa con la Partitura. */
-export function guardNoteDraft(next, what = uiText('continuare')) {
+export function guardNoteDraft(next, what = uiText('continuare'), stay = null) {
   const d = S.editingNote;
   if (!d) { next(); return; }
   if (!noteDirty()) { S.editingNote = null; noteGuard = null; next(); return; }
   const ref = d._anchor && d._anchor.e > d._anchor.s ? S.resolved.text.slice(d._anchor.s, d._anchor.e) : '';
   draftDialog(uiText`C'è un appunto non salvato${ref ? uiText` su «${excerpt(ref, 40)}»` : ''}. Prima di ${what}, vuoi salvarlo o scartarlo?`,
-    commitNote, () => { S.editingNote = null; noteGuard = null; }, next);
+    commitNote, () => { S.editingNote = null; noteGuard = null; }, next, stay);
 }
-/** Tutte le modifiche in corso (indicazione e appunto), una decisione alla volta. */
-export function guardDrafts(next, what) { guardDraft(() => guardNoteDraft(next, what), what); }
+/** Tutte le modifiche in corso (indicazione e appunto), una decisione alla volta. stay: vedi draftDialog. */
+export function guardDrafts(next, what, stay) { guardDraft(() => guardNoteDraft(next, what, stay), what, stay); }
 export const hasDrafts = () => !!(S.editingCue || S.editingNote);
 
 function newNote() {

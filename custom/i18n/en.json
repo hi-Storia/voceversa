@@ -1040,7 +1040,7 @@
   "Riprendi la modifica": "Resume editing",
   "Riprendi": "Resume",
   "continuare": "continuing",
-  "C'è un appunto non salvato{0}. Prima di {1}, vuoi salvarlo o scartarlo?": "You have an unsaved note{0}. Before you {1}, would you like to save or discard it?",
+  "C'è un appunto non salvato{0}. Prima di {1}, vuoi salvarlo o scartarlo?": "You have an unsaved note{0}. Save or discard it before {1}?",
   " su «{0}»": " on “{0}”",
   "Appunto {0}: {1}.": "Note {0} · {1}.",
   "modificato": "edited",
@@ -1780,7 +1780,7 @@
   "Questo documento: il testo; partitura e registrazioni quando ci saranno": "Text with any score and recordings you add",
   "Raccolta di progetti ({0})…": "Project collection ({0})…",
   "Più documenti in un solo file, per esempio i lavori di un laboratorio": "Several documents in one file, such as a class collection",
-  "cambiare documento": "switch documents",
+  "cambiare documento": "switching documents",
   "Le registrazioni e i suoni di Studio sono <strong>{0}</strong> (circa {1}) e vengono eliminati insieme ai documenti.": "There are <strong>{0}</strong> recordings and sounds (about {1}). Removing the documents also removes these files.",
   "Registrazioni non eliminate: ": "Could not remove recordings: ",
   "it-IT": "en-US",
@@ -2043,5 +2043,10 @@
   "Documento «{0}».": "Document “{0}”.",
   "Scarica le registrazioni": "Download recordings",
   "{0} La traccia non è ancora salvata: salvala così com’è, oppure riprova.": "{0} The entry isn’t saved yet. Save it as it is, or try again.",
-  "ora in un altro brano": "now in another passage"
+  "ora in un altro brano": "now in another passage",
+  "aprire «{0}»": "opening “{0}”",
+  "aprire i file scelti": "opening the files you chose",
+  "«{0}» non è stato aperto: resti in questo documento.": "“{0}” was not opened. You are still in this document.",
+  "{0} non sono stati aperti: resti in questo documento.": "{0} were not opened. You are still in this document.",
+  "La traccia non è ancora salvata.": "The entry isn’t saved yet."
 }

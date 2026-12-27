@@ -402,11 +402,13 @@ async function togglePlay(takeId) {
   const was = D.player && D.player.key === takeId && !D.player.el.paused;
   quiet();
   if (was) return;
-  const t = takeNow(takeId), url = t && await fileUrl(t.audio);
-  if (!url) { say('error', uiText('L’audio di questa take non è più in questo browser: nel diario resta la sua onda.')); return; }
+  const t = takeNow(takeId), el = new Audio();
+  D.player = { key: takeId, el }; // da subito: se mentre si legge il file si chiude il diario o si cambia documento, non parte più
+  const url = t && await fileUrl(t.audio);
+  if (!D.player || D.player.el !== el) return;
+  if (!url) { D.player = null; say('error', uiText('L’audio di questa take non è più in questo browser: nel diario resta la sua onda.')); return; }
   stopPlayback(); stopPreview(); stopTakeAudio();
-  const el = new Audio(url);
-  D.player = { key: takeId, el };
+  el.src = url;
   el.onended = () => { if (D.player && D.player.el === el) stopPlayer(); };
   try { await el.play(); } catch (e) { if (D.player && D.player.el === el) D.player = null; }
   paintPlayer();
@@ -505,16 +507,17 @@ async function save() {
   addAuthor(d);
   const nothing = asks(d) ? uiText('Rispondi ad almeno una domanda, oppure aggiungi un testo, un’immagine o una nota a voce.') : uiText('Scrivi qualcosa, oppure aggiungi un’immagine, una nota a voce o ciò che hai davanti.');
   if (!canSave(d) && !d.coming) { say('error', nothing, 'text'); return; }
-  d.saving = true; d.failed = ''; D.message = null;
+  d.saving = true; d.failed = ''; d.error = null; D.message = null;
   render();
   const mine = S.project, now = new Date().toISOString(), files = [], needs = [], media = {};
+  const unsaved = text => { d.error = { text, image: d.image, audio: d.audio }; return text; };
   let id = null, error = '';
   try {
     await d.pending;
     if (d.failed || !canSave(d)) { // la foto o la nota che si aspettava non c'è: se salvare senza lo decide chi scrive
       d.saving = false;
       const why = d.failed ? d.failed.replace(/\.?$/, '.') : nothing;
-      finish(d.docId, canSave(d) ? uiText`${why} La traccia non è ancora salvata: salvala così com’è, oppure riprova.` : why, 'text');
+      finish(d.docId, canSave(d) ? unsaved(uiText`${why} La traccia non è ancora salvata: salvala così com’è, oppure riprova.`) : why, 'text');
       return;
     }
     for (const [k, kind] of [['image', 'diario-immagine'], ['audio', 'diario-audio']]) {
@@ -546,9 +549,9 @@ async function save() {
     dropDraft(d);
     D.fresh = id;
   } catch (e) {
-    error = !e.missing ? uiText`La traccia NON è stata salvata (${e.message || e.name}). È ancora qui: riprova.`
+    error = unsaved(!e.missing ? uiText`La traccia NON è stata salvata (${e.message || e.name}). È ancora qui: riprova.`
       : media.image && media.image.id === e.missing ? uiText('La traccia NON è stata salvata: l’immagine non è più in questo browser. Toglila o cambiala, poi salva di nuovo.')
-        : uiText('La traccia NON è stata salvata: la nota a voce non è più in questo browser. Toglila, poi salva di nuovo.');
+        : uiText('La traccia NON è stata salvata: la nota a voce non è più in questo browser. Toglila, poi salva di nuovo.'));
   }
   d.saving = false;
   finish(d.docId, error, error ? 'text' : 'entry-' + id, { kind: 'ok', text: uiText('Traccia salvata nel diario.') });
@@ -625,13 +628,13 @@ async function saveLater(l) {
   if (l.saving || !l.text.trim()) return;
   const add = { createdAt: new Date().toISOString(), text: l.text.trim() };
   let error = '';
-  l.saving = true;
+  l.saving = true; l.error = ''; D.message = null;
   render();
   try {
     await commit(entries => entries.map(e => (e.id === l.entry ? { ...e, later: [...(e.later || []), add] } : e)));
     D.later.delete(laterKey(l.entry, l.docId));
   } catch (err) { error = uiText`Il ripensamento NON è stato salvato (${err.message || err}). È ancora qui: riprova.`; }
-  l.saving = false;
+  l.saving = false; l.error = error;
   finish(l.docId, error, 'entry-' + l.entry);
 }
 /** Vale l'ultima foto scelta: di una scelta prima, o di una bozza buttata via, non resta nulla anche se è pronta dopo. */
@@ -781,6 +784,7 @@ function entryCard(e, last) {
     ...entryBody(e),
     later ? h('form', { class: 'hs-dy-later-form', inert: !!later.saving, onsubmit: ev => { ev.preventDefault(); saveLater(later); } },
       h('label', { class: 'hs-field' }, h('span', {}, uiText('Che cosa ne pensi adesso?')), area('later-' + e.id, later.text, v => { later.text = v; syncDirty(); }, 3)),
+      notSaid(later.error) ? h('p', { class: 'hs-dy-msg error' }, later.error) : null,
       h('div', { class: 'hs-row' }, h('button', { type: 'submit', class: 'btn btn-primary btn-sm hs-dy-primary' }, uiText('Aggiungi')),
         btn(uiText('Annulla'), () => { D.later.delete(laterKey(e.id)); syncDirty(); render('entry-' + e.id); })))
       : h('div', { class: 'hs-dy-actions' },
@@ -861,6 +865,13 @@ function pickTakes(d, a, ids) {
 
 function say(kind, text, focus = null) { D.message = { kind, text }; render(focus); }
 /**
+ * D.message dice com'è andata l'ultima cosa fatta, e la seguente la sostituisce. Che una traccia non si è salvata, invece, resta
+ * con la sua bozza (d.error) finché non si riprova o la si butta via. Cambiando la foto o la nota a voce il motivo può non
+ * valere più: allora si dice solo il fatto. Lo stesso per un ripensamento (l.error, nel suo modulo).
+ */
+const stillUnsaved = d => (!d || !d.error || !isDirty(d) ? '' : d.error.image === d.image && d.error.audio === d.audio ? d.error.text : uiText('La traccia non è ancora salvata.'));
+const notSaid = text => (text && !(D.message && D.message.text === text) ? text : '');
+/**
  * Fine di un'operazione sul diario di un documento. Se intanto se ne è aperto un altro, il cassetto che si vede non
  * la riguarda: né messaggi né cursore; solo un errore si dice, con un avviso. Chi intanto si è messo a scrivere, nel
  * cassetto o nel testo, tiene il suo cursore: le lettere seguenti andrebbero altrove.
@@ -918,6 +929,7 @@ export function render(focus = null) {
   el.replaceChildren(head,
     h('div', { class: 'hs-dy-body' },
       h('p', { class: 'hs-dy-msg ' + ((D.message && D.message.kind) || ''), id: 'hsDyMsg', role: D.message && D.message.kind === 'error' ? 'alert' : 'status' }, D.message ? D.message.text : ''),
+      notSaid(stillUnsaved(d)) ? h('p', { class: 'hs-dy-msg error', id: 'hsDyUnsaved' }, stillUnsaved(d)) : null,
       d && guided() && !d.editing ? modeRow(d) : null,
       d ? composer(d) : btn(uiText('Scrivi una nuova traccia'), () => { ensureDraft(); D.message = null; render('text'); }, { cls: 'btn btn-primary hs-dy-primary hs-dy-new', id: 'hsDyNew', fk: 'new', ui: 'plus' }),
       gone ? h('p', { class: 'hs-dy-undo', role: 'status' }, uiText('Traccia eliminata. '), btn(uiText('Annulla'), restoreEntry, { cls: 'hsw-linklike', id: 'hsDyUndo', fk: 'undo' })) : null,

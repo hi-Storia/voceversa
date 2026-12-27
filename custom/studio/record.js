@@ -238,7 +238,7 @@ async function togglePlayLast(b) {
   const t = takes[takes.length - 1];
   if (!t || S.recorder) return;
   const cur = S.takeAudio;
-  if (cur && cur.take === t.id) {
+  if (cur && cur.take === t.id && cur.el.src) {
     if (cur.el.paused) { stopPlayback(); await cur.el.play().catch(() => {}); } else cur.el.pause();
     renderRecord();
     return;
@@ -246,11 +246,13 @@ async function togglePlayLast(b) {
   stopTakeAudio();
   stopPlayback();
   hooks.diaryQuiet();
+  const el = new Audio();
+  S.takeAudio = { take: t.id, el }; // da subito: se mentre si legge il file si cambia documento, o si ascolta altro, non parte più
   try {
     const r = await store.getAudio(t.audio);
-    if (!r) { note(uiText('Audio della take non trovato in questo browser.')); return; }
-    const el = new Audio(URL.createObjectURL(r.blob));
-    S.takeAudio = { take: t.id, el };
+    if (!S.takeAudio || S.takeAudio.el !== el) return;
+    if (!r) { stopTakeAudio(); note(uiText('Audio della take non trovato in questo browser.')); return; }
+    el.src = URL.createObjectURL(r.blob);
     el.onended = () => { if (S.takeAudio && S.takeAudio.el === el && S.view === 'registrazione') renderRecord(); };
     await el.play();
   } catch (e) { note(uiText('Impossibile ascoltare la take: ') + (e.message || e)); }
@@ -1030,26 +1032,43 @@ export function chooseTake(branoId, takeId) {
 
 function deleteTake(b, t, i) {
   core.confirm(uiText('Eliminare la take?'), uiText`«${t.name || uiText('Take ') + (i + 1)}» (${t.duration.toFixed(1)} s) verrà eliminata definitivamente da questo browser. Le altre take restano.` + (hooks.diaryCites(t.id) ? uiText(' È citata nel diario: lì resterà la sua onda, non il suono.') : ''), async () => {
+    const project = S.project;
     try {
-      S.project.takes = S.project.takes.filter(x => x.id !== t.id);
-      if (S.project.selectedTakes[b.id] === t.id) {
-        const rest = M.takesOf(S.project, b.id);
-        if (rest.length) S.project.selectedTakes[b.id] = rest[rest.length - 1].id; else delete S.project.selectedTakes[b.id];
-      }
-      // Se la cancellazione del file non riesce, si completa lasciando il documento o alla riapertura.
-      S.pendingAudioDelete = [...S.pendingAudioDelete, t.audio];
-      await store.putProject(S.project);
+      await inTurn(project, async now => { // un'altra take che si sta salvando può non riuscire: scritta da qui resterebbe senza il suo file
+        const old = now.takes.find(x => x.id === t.id), at = now.takes.indexOf(old), chosen = now.selectedTakes[b.id] === t.id;
+        if (!old) return; // eliminata due volte
+        now.takes = now.takes.filter(x => x !== old);
+        if (chosen) {
+          const rest = M.takesOf(now, b.id);
+          if (rest.length) now.selectedTakes[b.id] = rest[rest.length - 1].id; else delete now.selectedTakes[b.id];
+        }
+        const next = now.selectedTakes[b.id];
+        // Se la cancellazione del file non riesce, si completa lasciando il documento o alla riapertura.
+        now.pendingAudioDelete = [...(now.pendingAudioDelete || []), t.audio];
+        try { await store.putProject(now); } catch (e) { // torna dov'era: il salvataggio seguente la eliminerebbe, dopo aver detto di no
+          now.takes.splice(at, 0, old);
+          if (chosen && now.selectedTakes[b.id] === next) now.selectedTakes[b.id] = t.id;
+          now.pendingAudioDelete = now.pendingAudioDelete.filter(id => id !== t.audio);
+          throw e;
+        }
+      });
       await store.deleteAudio(t.audio);
       A.forgetBuffer('audio:' + t.audio);
-      renderRecord();
-      setStatus(uiText('Take eliminata.'), 'ok');
-    } catch (e) { setStatus(uiText('Eliminazione non riuscita: ') + e.message, 'error'); }
+      renderIfVisible(project);
+      if (own(project)) setStatus(uiText('Take eliminata.'), 'ok');
+    } catch (e) {
+      if (store.isDeleted(project.docId)) return; // con il documento se n'è andata anche lei
+      const msg = uiText('Eliminazione non riuscita: ') + e.message;
+      renderIfVisible(project);
+      if (own(project)) setStatus(msg, 'error'); else core.notify('error', msg);
+    }
   });
 }
 
 /** Ascolta la take insieme al resto della composizione, dal brano precedente al successivo. */
 async function playInContext(b, t) {
   stopPlayback();
+  const mine = S.starting = {};
   hooks.diaryQuiet();
   const tl = compose({ takes: { [b.id]: t.id } });
   const i = tl.spans.findIndex(s => s.brano === b.id);
@@ -1057,10 +1076,12 @@ async function playInContext(b, t) {
   const until = (i < tl.spans.length - 1 ? tl.spans[i + 1].start + 1.5 : tl.spans[i].end + 2);
   try {
     setStatus(uiText('Preparo l\'ascolto nel contesto…'));
+    const busy = S.lastStatus;
     const buffers = await loadBuffers(tl);
+    if (S.starting !== mine) { if (S.lastStatus === busy) setStatus(''); return; } // come in startPlayback
     S.player = A.play(tl, buffers, from, tr => effectiveTrackGain(tr), until);
     setStatus(uiText`Ascolto nel contesto: da ${fmtTime(from)} a ${fmtTime(until)}.`);
     const tick = () => { if (!S.player) return; if (S.player.ended) { stopPlayback(); setStatus(''); return; } S.raf = requestAnimationFrame(tick); };
     S.raf = requestAnimationFrame(tick);
-  } catch (e) { setStatus(uiText('Impossibile ascoltare: ') + e.message, 'error'); }
+  } catch (e) { if (S.starting === mine) setStatus(uiText('Impossibile ascoltare: ') + e.message, 'error'); }
 }

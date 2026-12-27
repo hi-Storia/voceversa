@@ -515,15 +515,17 @@ async function exportCollectionFile() {
 
 /**
  * Apre un file .vove (o un .hsproject.zip precedente): un progetto, oppure una
- * raccolta, di cui si scelgono i progetti da aggiungere.
+ * raccolta, di cui si scelgono i progetti da aggiungere. Se si è preferito restare
+ * nel documento (HSW.mayOpen), restituisce i nomi di ciò che non si è aperto.
  */
 async function openArchive(file) {
   let info;
   try { info = await inspectArchive(file); } catch (e) { core.notify('error', uiText`Impossibile aprire il progetto: ${e.message}`); return; }
-  if (info.kind === 'raccolta') { await openCollection(info); return; }
+  if (info.kind === 'raccolta') return openCollection(info);
   let data;
   try { data = await readProject(file); } catch (e) { core.notify('error', uiText`Impossibile aprire il progetto: ${e.message}`); return; }
-  const r = await adoptProject(data);
+  const r = await adoptProject(data, file.name);
+  if (r.stayed) return [file.name];
   if (r.error) core.notify('error', uiText`Progetto NON aperto (${r.error}): nessun dato è stato aggiunto.`);
   else if (r.lost) reportLegacyGaps(data.title, r.lost);
   else core.notify('success', uiText`Progetto «${data.title}» aperto`);
@@ -539,28 +541,34 @@ async function openCollection(info) {
   const chosen = picked(root, 'hsCollItem').map(i => info.projects[+i]);
   if (!chosen.length) { core.notify('info', uiText('Nessun progetto scelto: nulla è stato aggiunto.')); return; }
   const done = [], failed = [], gaps = [];
+  let left = [];
   for (const [i, p] of chosen.entries()) {
     core.notify('info', uiText`Apro la raccolta: ${i + 1} di ${chosen.length}, «${p.title}»…`);
     try {
       const data = await readProject(await info.read(p));
-      const r = await adoptProject(data);
+      const r = await adoptProject(data, p.title);
+      if (r.stayed) { left = chosen.slice(i); break; }
       if (r.error) failed.push(`«${p.title}» (${r.error})`);
       else { done.push(p.title); if (r.lost) gaps.push([data.title, r.lost]); }
     } catch (e) { failed.push(`«${p.title}» (${e.message})`); }
   }
   for (const [t, lost] of gaps) reportLegacyGaps(t, lost);
   if (failed.length) core.notify('error', uiText`Raccolta «${info.title}»: ${plural(done.length, uiText('progetto aperto'), uiText('progetti aperti'))}; NON aperti: ${failed.join('; ')}. Dei progetti non aperti non è stato aggiunto nulla.`);
-  else core.notify('success', uiText`Raccolta «${info.title}»: ${plural(done.length, uiText('progetto aperto'), uiText('progetti aperti'))}`);
+  else if (done.length) core.notify('success', uiText`Raccolta «${info.title}»: ${plural(done.length, uiText('progetto aperto'), uiText('progetti aperti'))}`);
+  return left.map(p => p.title);
 }
 
 /**
  * Aggiunge un progetto letto da un archivio. Tutto viene letto e verificato
  * prima di scrivere; se una scrittura fallisce, quanto già scritto viene
- * rimosso: nessun documento a metà. Restituisce { lost } oppure { error }.
+ * rimosso: nessun documento a metà. Restituisce { lost } oppure { error }, o
+ * { stayed } se intanto si è cominciata una modifica e si preferisce restare.
  */
-async function adoptProject(data) {
+const adoptProject = (data, name) => HSW.addInTurn(() => adopt(data, name));
+async function adopt(data, name) {
   let doc = null;
   try {
+    if (!await HSW.mayOpen([name])) return { stayed: true };
     await releaseAudio();
     leaveField();
     S.adopting = true;
@@ -789,7 +797,11 @@ const DEMOS = {
   }
 };
 
-async function createDemo(kind = 'semplice') {
+function createDemo(kind = 'semplice') {
+  if (HSW.docChangeGuard(() => createDemo(kind))) return; // l'esempio è un altro documento: un appunto a metà si perderebbe
+  return HSW.addInTurn(() => addDemo(kind));
+}
+async function addDemo(kind) {
   const d = DEMOS[kind];
   // Un paragrafo per brano: gli intervalli si calcolano dal testo lineare
   // (paragrafi uniti da «\n»), senza marcatori nell'HTML.
@@ -894,10 +906,12 @@ async function init() {
   HSW.languageChangeBlocked = () => hasDrafts() || diaryDirty() || !!(S.recorder || S.splitting || S.montage.adapt);
   // Cambio di documento con una modifica non salvata della Partitura: si
   // chiede prima (il core cambia documento solo dopo la decisione).
-  HSW.docChangeGuard = proceed => {
+  // stay: la domanda compare da sola, e se si resta chi scriveva ritrova il suo cursore.
+  HSW.docChangeGuard = (proceed, what = uiText('cambiare documento'), stay) => {
+    const at = document.activeElement;
     leaveField();
     if (!ready() || !hasDrafts() || store.isDeleted(S.project.docId)) return false; // il modulo di un documento già lasciato, o eliminato, non si salva più
-    guardDrafts(proceed, uiText('cambiare documento'));
+    guardDrafts(proceed, what, stay && (() => { if (document.activeElement === document.body && at.isConnected) at.focus({ preventScroll: true }); stay(); }));
     return true;
   };
   HSW.privacyExtra = async () => {

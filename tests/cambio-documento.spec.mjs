@@ -350,10 +350,11 @@ async function reading(page, choose) {
   await expect.poll(() => page.evaluate(() => typeof window.__read)).toBe('function');
   return () => page.evaluate(() => window.__read());
 }
-/** Si apre una copia, e mentre la si legge si lavora ancora nel documento che si vede: la funzione restituita la fa comparire. */
+/** Si apre una copia, e mentre la si legge si lavora ancora nel documento che si vede: la funzione restituita la fa comparire,
+ *  rispondendo (answer) alla domanda su ciò che intanto non si è salvato. */
 async function slowCopy(page, buffer) {
   const read = await reading(page, () => page.locator('#hswOpenFile').setInputFiles({ name: 'copia.vove', mimeType: 'application/zip', buffer }));
-  return async () => { await read(); await expect(page.locator('#hswTitle')).toHaveValue(COPIA); };
+  return async answer => { await read(); if (answer) await page.locator(answer).click(); await expect(page.locator('#hswTitle')).toHaveValue(COPIA); };
 }
 /** C'è una domanda aperta? La finestra di conferma del Writer, chiusa, resta nella pagina. */
 const asked = (page, box) => expect.poll(() => page.locator(box).evaluateAll(all => all.some(e => e.id !== 'confirmModal' || e.classList.contains('open'))));
@@ -503,50 +504,72 @@ test('un numero del Montaggio o il nome di una take scritti a metà, e il docume
   expect(await stored(page)).toEqual({ ...now, [COPIA]: undefined });
 });
 
-for (const [name, prepare, go, again, done] of [
-  ['un’indicazione', async page => {
+const copied = page => expect.poll(async () => (await notices(page)).filter(n => /«La copia.*aperto/.test(n)).length).toBe(1);
+test('la divisione di un brano a metà quando si apre una copia: non finisce in nessuna delle due; tornando si riprende da lì', async ({ page }) => {
+  await start(page);
+  const appear = await slowCopy(page, await vove(page));
+  await brani(page).nth(1).locator('.hs-brano-menu-btn').click();
+  await page.locator('#hsBranoMenu [data-brano-op=split]').click();
+  await clickAfter(page, 'Verso mezzogiorno');
+  const kept = await memory(page), ok = page.locator('#hsSplitOk');
+  await expect(ok).toBeEnabled();
+  await hold(page, 'write');
+  await appear();
+  await still(page);
+  const words = await editor(page).innerText();
+  await ok.click();
+  expect(await memory(page)).toBe(kept);
+  expect(await editor(page).innerText()).toBe(words);
+  // Si passa altrove; tornando, ciò che era a metà è ancora lì.
+  await choose(page, PORTO);
+  await still(page);
+  await choose(page, PIAZZA);
+  await still(page, false);
+  await clickAfter(page, 'Verso mezzogiorno');
+  await ok.click();
+  await release(page, 'write');
+  await copied(page);
+  await saved(page);
+  const now = await stored(page);
+  expect([counts(now[PIAZZA]).slice(0, 2), counts(now[COPIA]).slice(0, 2)]).toEqual([[4, 13], [3, 13]]);
+});
+
+// Un modulo a metà si perderebbe: prima di aprire la copia lo si chiede (apertura-lenta.spec.mjs).
+for (const [name, words, prepare, done] of [
+  ['un’indicazione', 'Con calma', async (page, words) => {
     await addCue(page, 1);
     await form(page).locator('select[name=type]').selectOption('interpretazione');
-    await form(page).locator('input[name=note]').fill('Con calma');
-  }, '.hs-cue-form button[type=submit]', async page => { await expect(form(page).locator('input[name=note]')).toHaveValue('Con calma'); }, [3, 14]],
-  ['un appunto', async page => {
+    await form(page).locator('input[name=note]').fill(words);
+  }, [3, 14, 0]],
+  ['un appunto', 'Quale piazza?', async (page, words) => {
     await page.locator('#hsTabAppunti').click();
     await clickAfter(page, 'come tante altre');
     await page.locator('#hsNoteMargin').click();
-    await page.locator('.hs-note-form textarea[name=question]').fill('Quale piazza?');
-  }, '#hsNoteSave', async page => { await expect(page.locator('.hs-note-form textarea[name=question]')).toHaveValue('Quale piazza?'); }, [3, 13]],
-  ['la divisione di un brano', async page => {
-    await brani(page).nth(1).locator('.hs-brano-menu-btn').click();
-    await page.locator('#hsBranoMenu [data-brano-op=split]').click();
-    await clickAfter(page, 'Verso mezzogiorno');
-  }, '#hsSplitOk', page => clickAfter(page, 'Verso mezzogiorno'), [4, 13]]
+    await page.locator('.hs-note-form textarea[name=question]').fill(words);
+  }, [3, 13, 1]]
 ]) {
-  test(`${name} a metà quando si apre una copia: non finisce in nessuna delle due; tornando si riprende da lì`, async ({ page }) => {
+  test(`${name} a metà quando si apre una copia: salvandolo resta nella prima, anche se la copia è ancora da scrivere, e non finisce nell’altra`, async ({ page }) => {
     await start(page);
     const appear = await slowCopy(page, await vove(page));
-    await prepare(page);
-    const kept = await memory(page), ok = page.locator(go);
-    await expect(ok).toBeEnabled();
+    await prepare(page, words);
     await hold(page, 'write');
-    await appear();
+    await appear('#hsDraftSave');
     await still(page);
-    const words = await editor(page).innerText();
-    await ok.click();
-    expect(await memory(page)).toBe(kept);
-    expect(await editor(page).innerText()).toBe(words);
-    // Si passa altrove senza domande su un documento che non si vede più; tornando, ciò che era a metà è ancora lì.
+    await nothingOpen(page);
+    const kept = await memory(page);
+    expect(kept).toContain(words);
+    // Si passa altrove senza altre domande; tornando è ancora lì.
     await choose(page, PORTO);
     await still(page);
+    await nothingOpen(page);
     await choose(page, PIAZZA);
     await still(page, false);
-    await again(page);
-    await ok.click();
+    expect(await memory(page)).toBe(kept);
     await release(page, 'write');
-    await expect.poll(async () => (await notices(page)).filter(n => /«La copia.*aperto/.test(n)).length).toBe(1);
+    await copied(page);
     await saved(page);
-    const now = await stored(page);
-    expect([counts(now[PIAZZA]).slice(0, 2), counts(now[COPIA]).slice(0, 2)]).toEqual([done, [3, 13]]);
-    expect([now[PIAZZA].notes.length, now[COPIA].notes.length]).toEqual([name === 'un appunto' ? 1 : 0, 0]);
+    const now = await stored(page), all = p => [...counts(p).slice(0, 2), p.notes.length];
+    expect([all(now[PIAZZA]), all(now[COPIA])]).toEqual([done, [3, 13, 0]]);
   });
 }
 

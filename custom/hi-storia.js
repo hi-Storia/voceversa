@@ -111,6 +111,25 @@
   const $$ = s => Array.from(document.querySelectorAll(s));
   /** true se un modulo ha preso in carico il cambio di documento (lo farà dopo una decisione). */
   const docChangeGuarded = proceed => !!(HSW.docChangeGuard && HSW.docChangeGuard(proceed));
+  let adding = Promise.resolve();
+  /**
+   * Un file che si è finito di leggere, o un esempio, si aggiunge quando il precedente è scritto e aperto. Due insieme no: finito
+   * il primo si apre il documento che si vede, cioè il secondo, e il suo progetto, scritto a metà, si leggerebbe vuoto.
+   */
+  HSW.addInTurn = add => {
+    const job = adding.then(add);
+    adding = job.catch(() => {});
+    return job;
+  };
+  /**
+   * La domanda di prima, per un file (o più testi insieme) che si è finito di leggere: quando lo si è scelto poteva non esserci
+   * nulla da decidere, ma intanto si può aver cominciato una modifica. Si fa subito prima di aggiungere il documento; la
+   * risposta è false se si preferisce restare, e allora il file non si apre.
+   */
+  HSW.mayOpen = names => new Promise(go => {
+    const what = names.length === 1 ? uiText`aprire «${names[0]}»` : uiText('aprire i file scelti');
+    if (!(HSW.docChangeGuard && HSW.docChangeGuard(() => go(true), what, () => go(false)))) go(true);
+  });
   function h(tag, attrs, ...children) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
@@ -1295,21 +1314,34 @@
       if (files.length && docChangeGuarded(() => openFiles(files))) return;
       openFiles(files);
     });
+    const isArchive = f => /\.(vove|zip)$/i.test(f.name) && !!HSW.openArchive;
     async function openFiles(files) {
-      let added = 0;
-      for (const f of files) {
+      const failed = (f, err) => ui.notify('error', uiText`Impossibile aprire «${f.name}»: ${err.message}`);
+      let added = 0, left = [], texts = [];
+      const addTexts = async () => {
+        const names = texts.map(([f]) => f.name);
+        if (!await HSW.mayOpen(names)) { left = names; return; }
+        let n = 0;
+        for (const [f, text] of texts) { try { n += importFileContent(f.name, text); } catch (err) { failed(f, err); } }
+        if (n) afterImport();
+        added += n; texts = [];
+      };
+      for (const [i, f] of files.entries()) {
         try {
-          if (/\.(vove|zip)$/i.test(f.name) && HSW.openArchive) { await HSW.openArchive(f); continue; }
-          if (f.size > 25 * 1024 * 1024) throw new Error(uiText('il file è troppo grande'));
-          added += importFileContent(f.name, await f.text());
-        } catch (err) {
-          ui.notify('error', uiText`Impossibile aprire «${f.name}»: ${err.message}`);
-        }
+          if (isArchive(f)) left = await HSW.openArchive(f) || [];
+          else {
+            if (f.size > 25 * 1024 * 1024) throw new Error(uiText('il file è troppo grande'));
+            texts.push([f, await f.text()]);
+          }
+        } catch (err) { failed(f, err); }
+        // I testi di seguito si aggiungono insieme, letti tutti: fino ad allora il documento aperto è quello che si vede, e ciò
+        // che vi si scrive è suo.
+        if (texts.length && (i + 1 === files.length || isArchive(files[i + 1]))) await HSW.addInTurn(addTexts);
+        if (left.length) { left = left.concat(files.slice(i + 1).map(x => x.name)); break; } // si è preferito restare
       }
-      if (added) {
-        afterImport();
-        ui.notify('success', added === 1 ? uiText('Documento aperto') : uiText`Aperti ${added} documenti`);
-      }
+      if (added) ui.notify('success', added === 1 ? uiText('Documento aperto') : uiText`Aperti ${added} documenti`);
+      if (left.length) ui.notify('info', left.length === 1 ? uiText`«${left[0]}» non è stato aperto: resti in questo documento.`
+        : uiText`${left.map(n => uiText`«${n}»`).join(', ')} non sono stati aperti: resti in questo documento.`);
     }
   }
   function openFilePicker() {
