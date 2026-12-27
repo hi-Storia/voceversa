@@ -45,13 +45,15 @@ function reconnect() {
   if (old) old.then(db => db.close()).catch(() => {});
 }
 
+/** Quando lo spazio finisce il browser dà solo un nome, «QuotaExceededError»: chi legge l'avviso deve sapere che cosa è successo. */
+const inWords = error => (error && error.name === 'QuotaExceededError' ? new Error(uiText('nel browser non c\'è più spazio')) : error);
 function tx(store, mode, fn, extra = []) {
   return open().then(db => new Promise((resolve, reject) => {
     const t = db.transaction(extra.length ? [store, ...extra] : store, mode);
     let result;
     t.oncomplete = () => resolve(result);
-    t.onerror = () => reject(t.error || new Error(uiText('scrittura non riuscita')));
-    t.onabort = () => reject(t.error || new Error(uiText('scrittura annullata (spazio esaurito?)')));
+    t.onerror = () => reject(inWords(t.error) || new Error(uiText('scrittura non riuscita')));
+    t.onabort = () => reject(inWords(t.error) || new Error(uiText('scrittura annullata (spazio esaurito?)')));
     try {
       const r = fn(t.objectStore(store));
       if (r && 'onsuccess' in r) r.onsuccess = () => { result = r.result; };

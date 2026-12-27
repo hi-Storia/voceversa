@@ -23,6 +23,7 @@ test('nota a voce: si registra, si riascolta, si salva e viaggia nel .vove; il m
   await expect(page.locator('#hsDySave')).toBeDisabled();
   await page.locator('#hsDyVoiceStop').click();
   await expect(page.locator('.hs-dy-composer audio')).toBeVisible();
+  await expect(page.locator('#hsDyMsg')).toHaveText(''); // l'ha fermata la persona: del microfono non c'è niente da dire
   expect(await streams(page)).toBe(0);
   await page.locator('#hsDySave').click();
   await expect(page.locator('.hs-dy-entry audio')).toBeVisible();
@@ -43,6 +44,22 @@ test('nota a voce: si registra, si riascolta, si salva e viaggia nel .vove; il m
   await au.evaluate(a => { a.preload = 'auto'; a.load(); });
   await expect.poll(() => au.evaluate(a => a.readyState)).toBeGreaterThan(0);
   await ctx.close();
+});
+
+test('il microfono si stacca durante una nota a voce: lo si dice, ciò che è registrato resta nella bozza e si salva', async ({ page }) => {
+  await page.addInitScript(() => { const md = navigator.mediaDevices, open = md.getUserMedia.bind(md); md.getUserMedia = async c => (window.__mic = await open(c)); });
+  await openApp(page);
+  await openDemo(page);
+  await page.locator('#hsDiaryBtn').click();
+  await page.locator('#hsDyText').fill('Prima prova');
+  await voice(page);
+  await page.evaluate(() => window.__mic.getTracks().forEach(t => t.stop()));
+  await expect(page.locator('#hsDyMsg')).toHaveText('Il microfono si è interrotto (scollegato o permesso revocato). Ciò che era già registrato è nella bozza.');
+  await expect(page.locator('.hs-dy-composer audio')).toBeVisible();
+  await page.locator('#hsDySave').click();
+  await expect(page.locator('.hs-dy-entry audio')).toBeVisible();
+  const [e] = await page.evaluate(() => JSON.parse(JSON.stringify(window.HSW.studioApi.state.project.diary)));
+  expect([e.text, e.audio.duration > 0.8, await streams(page)]).toEqual(['Prima prova', true, 0]);
 });
 
 for (const locks of [true, false]) {
@@ -189,8 +206,10 @@ test('nota a voce che non riesce mentre la traccia si salva, e intanto si è cam
   await openDemo(page);
   await page.locator('#hsDiaryBtn').click();
   await page.locator('#hsDyText').fill('La frase resta');
-  await page.evaluate(() => { // il registratore del browser si guasta mentre chiude la nota, quando lo dice il test
-    MediaRecorder.prototype.stop = function () { window.__break = () => { this.onerror({ error: new Error('guasto simulato') }); this.onstop(); }; };
+  await page.evaluate(() => { // dal microfono non arriva niente, e il registratore si chiude quando lo dice il test
+    Object.defineProperty(BlobEvent.prototype, 'data', { get: () => new Blob([]) });
+    const { stop } = MediaRecorder.prototype;
+    MediaRecorder.prototype.stop = function () { window.__break = () => stop.call(this); };
   });
   await voice(page);
   await view(page, 'registrazione');
@@ -203,7 +222,7 @@ test('nota a voce che non riesce mentre la traccia si salva, e intanto si è cam
   const said = async () => (await notices(page)).filter(n => n.includes('Nota a voce non riuscita'));
   await expect.poll(said).not.toEqual([]);
   await page.waitForTimeout(300);
-  expect(await said()).toEqual([expect.stringMatching(/Diario di «Una mattina in piazza.*guasto simulato\. La traccia non è ancora salvata/)]);
+  expect(await said()).toEqual([expect.stringMatching(/Diario di «Una mattina in piazza.*nessun audio\. La traccia non è ancora salvata/)]);
   expect(await streams(page)).toBe(0);
   await selectDocByTitle(page, 'Una mattina in piazza');
   await expect(page.locator('#hsDyText')).toHaveValue('La frase resta');

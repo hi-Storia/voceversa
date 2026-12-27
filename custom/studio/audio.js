@@ -388,8 +388,10 @@ function meter(stream, onLevel) {
  * onLevel riceve il picco (0..1) 20 volte al secondo, anche prima di begin().
  * Con deferStart il registratore si apre (e il livello è visibile) ma la
  * registrazione parte solo con begin(): serve al conto alla rovescia.
+ * onEnded: si è fermato, anche da sé (microfono scollegato, permesso revocato,
+ * errore del browser). Ciò che aveva registrato resta, e lo dà stop().
  */
-export async function startRecording({ onLevel, mic, deferStart = false } = {}) {
+export async function startRecording({ onLevel, mic, deferStart = false, onEnded } = {}) {
   const mime = recordingMime();
   if (mime === null) throw new Error(uiText('MediaRecorder non disponibile'));
   const { stream, fallback } = await openMic(mic);
@@ -399,6 +401,9 @@ export async function startRecording({ onLevel, mic, deferStart = false } = {}) 
   const c = audioContext();
   if (c.state === 'suspended') await c.resume();
   const stopMeter = meter(stream, onLevel);
+  // Da subito, non quando gli si chiede di fermarsi: se l'ha già fatto da sé, l'avviso non arriverebbe più.
+  const over = new Promise(done => { rec.onstop = done; });
+  over.then(onEnded);
   let started = null, pausedAt = null, pausedTotal = 0;
   const begin = () => { if (started == null) { started = performance.now(); rec.start(250); } };
   if (!deferStart) begin();
@@ -413,12 +418,14 @@ export async function startRecording({ onLevel, mic, deferStart = false } = {}) 
     get paused() { return pausedAt != null; },
     pause() { if (started != null && pausedAt == null && rec.state === 'recording') { rec.pause(); pausedAt = now(); } },
     resume() { if (pausedAt != null && rec.state === 'paused') { rec.resume(); pausedTotal += now() - pausedAt; pausedAt = null; } },
-    stop: () => new Promise((resolve, reject) => {
-      if (started == null) { close(); reject(new Error(uiText('registrazione annullata'))); return; }
-      rec.onstop = () => { close(); resolve(new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' })); };
-      rec.onerror = e => reject(e.error || new Error(uiText('errore di registrazione')));
-      rec.stop();
-    }),
+    async stop() {
+      if (started == null) { close(); throw new Error(uiText('registrazione annullata')); }
+      if (rec.state !== 'inactive') rec.stop();
+      await over;
+      close();
+      if (!chunks.length) throw new Error(uiText('nessun audio'));
+      return new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' });
+    },
     cancel() { try { if (started != null) rec.stop(); } catch (e) { /* già fermo */ } close(); }
   };
 }

@@ -136,8 +136,8 @@ export async function updateUserSample(id, patch) {
 }
 
 /**
- * Piccola finestra di conferma con due scelte; risolve true / false. firm: un clic fuori non la chiude (compare da sola,
- * mentre si fa altro, e chiuderla per sbaglio farebbe perdere qualcosa).
+ * Piccola finestra di conferma con due scelte; risolve true / false. firm: si chiude solo con i suoi pulsanti. Compare
+ * da sola, mentre si fa altro: con un clic fuori, o con Esc premuto per un altro motivo, si perderebbe qualcosa.
  */
 export function ask({ title, text, ok, cancel = uiText('Annulla'), danger = false, firm = false }) {
   return new Promise(resolve => {
@@ -151,7 +151,7 @@ export function ask({ title, text, ok, cancel = uiText('Annulla'), danger = fals
         h('div', { class: 'modal-header' }, h('h3', { id: 'hsAskTitle' }, title)),
         h('div', { class: 'modal-body' }, h('div', { id: 'hsAskText', class: 'hs-ask-text' }, ...(Array.isArray(text) ? text : [h('p', {}, text)]))),
         h('div', { class: 'modal-footer' }, cancel ? h('button', { type: 'button', class: 'btn btn-secondary', id: 'hsAskCancel', onclick: () => close(false) }, cancel) : null, okBtn)));
-    dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close(false); } });
+    dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); if (!firm) close(false); } });
     document.getElementById('app').append(dlg);
     setTimeout(() => okBtn.focus(), 20);
   });

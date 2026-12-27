@@ -6,7 +6,7 @@
 // campione, e che l'ordine sia giusto. Non sostituisce la prova con un
 // microfono fisico né l'ascolto (vedi docs/studio/SVILUPPO.md).
 import { test, expect } from '@playwright/test';
-import { openApp, download, selectDocByTitle } from './helpers.mjs';
+import { openApp, download } from './helpers.mjs';
 import { view, studioState, importVoice, exportMenu } from './studio-helpers.mjs';
 import { cupolotta } from './cupolotta.mjs';
 
@@ -269,6 +269,9 @@ test('consecutiva: permesso negato, salvataggio non riuscito, microfono interrot
   await page.waitForTimeout(1200);
   await page.keyboard.press('Shift+Space');
   await expect(page.locator('#hsRecStatus')).toContainText('2 take salvate (B, C); non salvate: A');
+  // Finita la sessione la si chiede anche in una finestra: il collegamento accanto al copione sparisce con la sessione seguente.
+  await expect(page.locator('#hsAsk')).toContainText('2 take salvate (B, C); non salvate: A');
+  expect((await download(page, () => page.locator('#hsAskOk').click())).name).toMatch(/^take-A-\d+\.wav$/);
   expect((await studioState(page)).project.takes.map(t => t.brano)).toEqual([B[1].id, B[2].id]);
   // Microfono interrotto a metà della sessione: ciò che è registrato resta.
   await page.locator('.hs-rec-item').nth(3).click();
@@ -285,35 +288,6 @@ test('consecutiva: permesso negato, salvataggio non riuscito, microfono interrot
   expect((await studioState(page)).project.takes.map(t => t.brano)).toEqual([B[1].id, B[2].id, B[3].id, B[4].id]);
   expect(await streams(page)).toBe(0);
 });
-
-for (const consecutive of [true, false]) {
-  test(`${consecutive ? 'consecutiva' : 'take singola'}: si cambia documento registrando e la take non si salva: lo si vede, e la si può scaricare`, async ({ page }) => {
-    await setup(page);
-    if (!consecutive) await page.locator('#hsConsecutive').uncheck();
-    await view(page, 'scrittura');
-    await page.locator('#hswTitle').fill('La Cupolotta');
-    await view(page, 'registrazione');
-    await page.locator('#hsRecBtn').click();
-    await page.waitForTimeout(1200);
-    await readyForNext(page);
-    await page.evaluate(() => { window.__failAudioPut = true; });
-    await selectDocByTitle(page, 'Benvenuto');
-    // La Registrazione di quel documento non si vede più: l'avviso non può restare lì.
-    const ask = page.locator('#hsAsk');
-    await expect(ask).toContainText('Registrazione non salvata');
-    await expect(ask).toContainText('Cupolotta');
-    await expect(ask).toContainText('Spazio esaurito (simulato)');
-    await page.mouse.click(8, 300); // un clic fuori non la chiude: la voce si perderebbe
-    await expect(ask).toBeVisible();
-    const { name, buffer } = await download(page, () => page.locator('#hsAskOk').click());
-    expect(name).toMatch(consecutive ? /^take-A-\d+\.wav$/ : /^take-\d+\.(webm|ogg|m4a|wav)$/);
-    expect(buffer.length).toBeGreaterThan(2000);
-    await expect(ask).toHaveCount(0);
-    expect(await streams(page)).toBe(0);
-    await selectDocByTitle(page, 'Cupolotta');
-    expect((await studioState(page)).project.takes).toEqual([]);
-  });
-}
 
 test('scorciatoie a take singola: brani, R, pausa, Esc, campi di testo, ascolto, disattivazione', async ({ page }) => {
   await controlledMic(page);

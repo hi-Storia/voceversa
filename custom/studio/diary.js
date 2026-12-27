@@ -421,7 +421,8 @@ async function startVoice(d) {
   D.message = null;
   render();
   try {
-    const rec = await A.startRecording({ mic: recPrefs().mic, onLevel: v => { const m = $('#hsDyLevel'); if (m) m.style.width = Math.min(100, Math.round(Math.sqrt(v) * 100)) + '%'; } });
+    const rec = await A.startRecording({ mic: recPrefs().mic, onLevel: v => { const m = $('#hsDyLevel'); if (m) m.style.width = Math.min(100, Math.round(Math.sqrt(v) * 100)) + '%'; },
+      onEnded: () => { if (D.rec === mine) { mine.lost = true; stopVoice(); } } });
     if (D.rec !== mine) { rec.cancel(); return; }
     mine.rec = rec;
     mine.timer = setInterval(() => {
@@ -456,7 +457,7 @@ export async function stopVoice() {
       return '';
     } catch (e) { return uiText`Nota a voce non riuscita: ${e.message || e}`; }
   })());
-  if (!d.saving) finish(d.docId, error, 'voice');
+  if (!d.saving) finish(d.docId, error, 'voice', mine.lost ? { kind: 'error', text: uiText('Il microfono si è interrotto (scollegato o permesso revocato). Ciò che era già registrato è nella bozza.') } : null);
 }
 
 // ------------------------------------------------------------------ salvataggio

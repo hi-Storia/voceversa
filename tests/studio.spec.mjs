@@ -347,8 +347,9 @@ test.describe('Studio', () => {
     });
     await page.locator('#hsNav [data-view=registrazione]').click();
     await page.locator('#hsImportAudio').setInputFiles(VOICE.A);
-    await expect(page.locator('#hsRecStatus')).toContainText('NON è stata salvata');
-    await expect(page.locator('#hsRecStatus a')).toHaveText('Scarica la registrazione');
+    await expect(page.locator('#hsRecStatus')).toHaveText('La take NON è stata salvata (Spazio esaurito (simulato)).');
+    await expect(page.locator('#hsAskOk')).toHaveText('Scarica la registrazione');
+    expect((await download(page, () => page.locator('#hsAskOk').click())).buffer.equals(fs.readFileSync(VOICE.A))).toBe(true);
     expect((await state(page)).project.takes).toEqual([]);
     await expect(page.locator('.hs-take')).toHaveCount(0);
   });

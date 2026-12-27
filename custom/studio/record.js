@@ -5,7 +5,7 @@ import { uiText } from './i18n.js';
 // Le registrazioni originali non vengono mai modificate: volume, tagli e
 // dissolvenze si applicano nel montaggio.
 
-import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, latest, download } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, latest, ready, download } from './shared.js';
 import { cueSummary } from './score.js';
 import { notesOfBrano } from './notes.js';
 import { measureBuffer } from './post.js';
@@ -662,10 +662,10 @@ async function startRecording(b) {
   let mine = null;
   try {
     resetLevels();
-    const opts = { onLevel: showLevel, mic: prefs.mic, deferStart: prefs.countdown };
+    const opts = { onLevel: showLevel, mic: prefs.mic, deferStart: prefs.countdown, onEnded: () => micLost(mine) };
     let rec;
     if (consecutive) {
-      try { rec = await A.startCapture({ ...opts, onEnded: () => micLost(mine) }); } catch (e) {
+      try { rec = await A.startCapture(opts); } catch (e) {
         if (e && e.name && /NotAllowed|Security|NotFound|NotReadable|Overconstrained/.test(e.name)) throw e;
         throw Object.assign(new Error(uiText('la registrazione consecutiva non è disponibile in questo browser (') + (e.message || e) + uiText('): disattivala per registrare una take alla volta')), { name: 'CaptureError' });
       }
@@ -677,7 +677,7 @@ async function startRecording(b) {
     // frattempo si cambia documento.
     mine = S.recorder = { ...rec, pause: rec.pause, resume: rec.resume, get paused() { return rec.paused; }, mode: consecutive ? 'consecutive' : 'single', brano: b.id, letter: b.letter, hash: b.hash, text: b.text, project: S.project, counting: prefs.countdown ? 3 : 0, queue: Promise.resolve(), switching: false };
     S.recStarting = false; // da qui vale S.recorder
-    if (consecutive) S.recSession = { project: S.project, items: [], done: false };
+    if (consecutive) S.recSession = mine.session = { project: S.project, items: [], done: false };
     S.lastInput = rec.settings;
     HSW.setDirty(uiText('Registrazione'), uiText('Registrazione in corso: non ancora salvata'));
     if (prefs.countdown) {
@@ -697,7 +697,11 @@ async function startRecording(b) {
     renderRecord();
     liveStatus(mine);
     refreshInputs();
-  } catch (e) { HSW.setDirty(uiText('Registrazione'), false); setStatus(micError(e), 'error'); } finally { S.recStarting = false; }
+  } catch (e) {
+    if (mine && S.recorder === mine) { S.recorder = null; mine.cancel(); renderRecord(); } // il microfono si è staccato durante il conto alla rovescia
+    HSW.setDirty(uiText('Registrazione'), false);
+    setStatus(micError(e), 'error');
+  } finally { S.recStarting = false; }
 }
 
 /** Stato della registrazione in corso: a quale brano appartiene l'audio. */
@@ -746,8 +750,7 @@ function recordNext() {
 /** Salvataggi della sessione in ordine; un errore non tocca le take già salvate. */
 function queueSegment(rec, seg, segPromise) {
   const item = { letter: seg.letter, brano: seg.brano, pending: true, ok: false, created: Date.now() };
-  const session = S.recSession;
-  if (session) session.items.push(item);
+  rec.session.items.push(item);
   refreshSession();
   rec.queue = rec.queue.then(async () => {
     let s;
@@ -786,13 +789,17 @@ function refreshAfterSave() {
 function micLost(rec) {
   if (!rec || S.recorder !== rec) return;
   const what = rec.mode === 'consecutive' ? uiText`del brano ${rec.letter}` : '';
-  stopRecording().then(() => setStatus(uiText`Il microfono si è interrotto (scollegato o permesso revocato). La parte registrata ${what} è stata salvata se abbastanza lunga; le take precedenti restano.`.replace('  ', ' '), 'error'));
+  stopRecording().then(r => {
+    if ((r && r.error) || !own(rec.project)) return; // se non si è salvata lo si è già detto
+    setStatus(uiText`Il microfono si è interrotto (scollegato o permesso revocato). La parte registrata ${what} è stata salvata se abbastanza lunga; le take precedenti restano.`.replace('  ', ' '), 'error');
+  });
 }
 
 /**
  * Ferma e salva. Quando si cambia documento la registrazione viene staccata
  * subito dall'interfaccia (il microfono si chiude) e salvata nel suo progetto
- * in background: il cambio di documento non deve aspettarla.
+ * in background: il cambio di documento non deve aspettarla. Restituisce { error }
+ * se l'ultima voce non si è salvata.
  */
 export async function stopRecording() {
   const rec = S.recorder;
@@ -810,32 +817,40 @@ export async function stopRecording() {
     renderIfVisible(rec.project);
     setStatus(uiText('Salvo l\'ultima take…'), '', rec.brano);
     await done;
-    HSW.setDirty(uiText('Registrazione'), false);
-    const s = S.recSession;
-    if (s && s.project === rec.project) s.done = true;
+    // Mentre l'ultima take si salvava può essere cominciata un'altra sessione: questa è chiusa, quella continua.
+    if (!S.recorder) HSW.setDirty(uiText('Registrazione'), false);
+    const s = rec.session;
+    s.done = true;
     renderIfVisible(rec.project);
-    if (s && !store.isDeleted(rec.project.docId)) {
-      const ok = s.items.filter(i => i.ok), bad = s.items.filter(i => !i.ok);
+    if (!store.isDeleted(rec.project.docId)) {
+      const ok = s.items.filter(i => i.ok), bad = s.items.filter(i => !i.ok), lost = bad.filter(i => i.blob);
       const msg = uiText`Sessione conclusa: ${ok.length ? (ok.length === 1 ? uiText('una take salvata') : uiText`${ok.length} take salvate`) + ` (${ok.map(i => i.letter).join(', ')})` : uiText('nessuna take salvata')}` + (bad.length ? uiText`; non salvate: ${bad.map(i => `${i.letter} (${i.error})`).join(', ')}.` : '.');
-      if (rec.project === S.project) setStatus(msg, bad.length ? 'warn' : 'ok', S.selected);
-      else if (bad.some(i => i.blob)) offerTakes(rec.project, msg, bad.filter(i => i.blob).map(i => [i.blob, sessionFile(i)]));
-      else core.notify(bad.length ? 'warning' : 'success', msg);
+      if (lost.length) offerTakes(rec.project, msg, lost.map(i => [i.blob, sessionFile(i)]));
+      if (own(rec.project) && !S.recorder) setStatus(msg, bad.length ? 'warn' : 'ok', S.selected);
+      else if (!lost.length) core.notify(bad.length ? 'warning' : 'success', msg);
     }
-    return;
+    return s.items[s.items.length - 1];
   }
   let blob;
-  try { blob = await rec.stop(); } catch (e) { renderIfVisible(rec.project); setStatus(uiText('Registrazione non riuscita: ') + e.message, 'error'); return; }
+  try { blob = await rec.stop(); } catch (e) {
+    const error = uiText('Registrazione non riuscita: ') + e.message;
+    renderIfVisible(rec.project);
+    if (own(rec.project)) setStatus(error, 'error', rec.brano); else core.notify('error', error);
+    return { error };
+  }
   renderIfVisible(rec.project);
-  await saveTake(blob, { brano: rec.brano, hash: rec.hash, text: rec.text, source: 'microfono', mime: rec.mime, name: '', project: rec.project, input: rec.settings });
+  return saveTake(blob, { brano: rec.brano, hash: rec.hash, text: rec.text, source: 'microfono', mime: rec.mime, name: '', project: rec.project, input: rec.settings });
 }
-/** Registrazione è aperta sul documento di questo progetto? (anche se intanto il progetto è stato riletto) */
-const visible = project => S.view === 'registrazione' && !!S.project && S.project.docId === project.docId;
-/** Ridisegna solo se la vista mostra ancora il progetto a cui si riferisce l'operazione. */
-const renderIfVisible = (project = S.project) => { if (visible(project)) renderRecord(); };
 /**
- * Registrazioni non salvate, quando non si ha più davanti la Registrazione del loro documento: si è cambiato documento o
- * vista, o il suo progetto non si legge. L'avviso accanto al copione non lo vedrebbe nessuno, e la voce si perderebbe.
- * files: [[contenuto, nome]].
+ * Il documento che si vede è quello di questo progetto, e il suo progetto c'è? Solo allora un messaggio va accanto al copione:
+ * altrove parlerebbe di un altro brano, o sparirebbe con la vista che si sta lasciando.
+ */
+const own = project => ready() && S.project.docId === project.docId;
+/** Ridisegna solo se la vista mostra ancora il progetto a cui si riferisce l'operazione (anche se intanto è stato riletto). */
+const renderIfVisible = (project = S.project) => { if (S.view === 'registrazione' && S.project && S.project.docId === project.docId) renderRecord(); };
+/**
+ * Registrazioni che non si è riusciti a salvare: una finestra le fa scaricare, dovunque si sia. Un avviso accanto al copione
+ * non basta: sparisce cambiando brano, vista o documento, e con lui l'unico modo di riavere la voce. files: [[contenuto, nome]].
  */
 async function offerTakes(project, text, files) {
   const { title } = core.docs.docs.find(d => d.id === project.docId) || {};
@@ -854,27 +869,42 @@ export async function importTakeFile(file) {
 const mimeFromName = n => ({ wav: 'audio/wav', wave: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', webm: 'audio/webm', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac' }[(n.split('.').pop() || '').toLowerCase()] || 'application/octet-stream');
 
 /**
- * Salva una take: conferma solo a scrittura avvenuta; in caso d'errore offre
- * il file. Con quiet (registrazione consecutiva) non tocca lo stato visibile:
- * restituisce { take, duration } oppure { error, blob } e lo mostra chi chiama.
+ * Salva una take: conferma solo a scrittura avvenuta; se non riesce offre il
+ * file. Con quiet (registrazione consecutiva) non dice nulla: restituisce
+ * { take, duration } oppure { error, blob } e lo dice chi chiama, alla fine.
  * Se intanto il documento è stato eliminato non salva e non dice nulla: la voce andava eliminata con lui.
  */
 async function saveTake(blob, { brano, hash, text, source, mime, name, project = S.project, input = null, quiet = false }) {
-  if (!quiet) setStatus(uiText('Salvataggio della take…'), '', brano);
+  const gone = () => store.isDeleted(project.docId), dropped = { error: uiText('il documento è stato eliminato'), blob: null };
+  // Niente da conservare (un file che non è audio, una pressione per sbaglio): basta dirlo, accanto al copione se è ancora il suo.
+  const fail = msg => {
+    if (gone()) return dropped;
+    if (!quiet) { if (own(project)) setStatus(msg, 'error', brano); else core.notify('error', msg); }
+    return { error: msg, blob: null };
+  };
+  const unsaved = error => {
+    if (gone()) return dropped;
+    if (!quiet) {
+      const msg = uiText('La take NON è stata salvata (') + error;
+      renderIfVisible(project);
+      if (own(project)) setStatus(msg + ').', 'error', brano);
+      offerTakes(project, msg + uiText('). Scaricala per non perderla.'), [[blob, `take-${Date.now()}.${/ogg/.test(mime) ? 'ogg' : /wav/.test(mime) ? 'wav' : /mp4|m4a/.test(mime) ? 'm4a' : 'webm'}`]]);
+    }
+    return { error, blob };
+  };
+  if (!quiet && own(project)) setStatus(uiText('Salvataggio della take…'), '', brano);
   HSW.setDirty('Take', uiText('Take da salvare'));
-  const fail = (msg, withBlob) => { if (!quiet) setStatus(msg, 'error', brano); return { error: msg, blob: withBlob ? blob : null }; };
   let buffer;
   try { buffer = await A.audioContext().decodeAudioData(await blob.arrayBuffer()); } catch (e) {
     HSW.setDirty('Take', false);
-    return fail(quiet ? uiText('audio non leggibile') : uiText`Il file non è un audio leggibile da questo browser (${mime || uiText('formato sconosciuto')}).`, quiet);
+    return source === 'file' ? fail(uiText`Il file non è un audio leggibile da questo browser (${mime || uiText('formato sconosciuto')}).`) : unsaved(uiText('audio non leggibile'));
   }
   HSW.setDirty('Take', false);
-  if (buffer.duration < 0.2) return fail(quiet ? uiText('troppo breve') : uiText('La registrazione è troppo breve (meno di 0,2 s): riprova.'), false);
+  if (buffer.duration < 0.2) return fail(quiet ? uiText('troppo breve') : uiText('La registrazione è troppo breve (meno di 0,2 s): riprova.'));
   const lv = A.analyzeBuffer(buffer);
   const an = analyzeTake(Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)), buffer.sampleRate);
   let lufs = null;
   try { lufs = +(await measureBuffer(buffer)).lufs.toFixed(2); if (!Number.isFinite(lufs)) lufs = null; } catch (e) { lufs = null; }
-  const gone = () => store.isDeleted(project.docId), dropped = { error: uiText('il documento è stato eliminato'), blob: null };
   if (gone()) return dropped;
   const audioId = M.uid('a');
   const take = { id: M.uid('t'), brano, audio: audioId, duration: buffer.duration, created: Date.now(), textHash: hash, textSnapshot: text, source, gain: 1, name: source === 'file' ? name : '', level: { peak: +lv.peak.toFixed(4), rms: +lv.rms.toFixed(4) }, lufs,
@@ -891,20 +921,13 @@ async function saveTake(blob, { brano, hash, text, source, mime, name, project =
     store.requestPersistence();
   } catch (e) {
     project.takes = project.takes.filter(t => t.id !== take.id);
+    if (project.selectedTakes[brano] === take.id) delete project.selectedTakes[brano]; // altrimenti la prossima non si sceglierebbe da sé
     store.deleteAudio(audioId).catch(() => {}); // senza la sua take non lo citerebbe nessuno
-    if (gone()) return dropped;
-    if (quiet) return { error: uiText('scrittura non riuscita (') + (e.message || e.name) + ')', blob };
-    const why = uiText('La take NON è stata salvata (') + (e.message || e.name) + uiText('). Scaricala per non perderla.');
-    const file = `take-${Date.now()}.${/ogg/.test(mime) ? 'ogg' : /wav/.test(mime) ? 'wav' : /mp4|m4a/.test(mime) ? 'm4a' : 'webm'}`;
-    if (visible(project)) {
-      renderRecord();
-      const s = setStatus(why, 'error', brano);
-      if (s) s.append(' ', h('a', { class: 'btn btn-secondary btn-sm', href: URL.createObjectURL(blob), download: file }, uiText('Scarica la registrazione')));
-    } else offerTakes(project, why, [[blob, file]]);
-    return { error: e.message || e.name, blob };
+    const why = e.message || e.name;
+    return unsaved(quiet ? uiText('scrittura non riuscita (') + why + ')' : why);
   }
   if (quiet) return { take, duration: buffer.duration };
-  if (project === S.project) { renderIfVisible(project); setStatus(feedback(take, buffer.duration, lv), takeKind(take, lv), brano); }
+  if (own(project)) { renderIfVisible(project); setStatus(feedback(take, buffer.duration, lv), takeKind(take, lv), brano); }
   else core.notify('success', uiText('La registrazione in corso è stata salvata nel suo progetto.'));
   return { take, duration: buffer.duration };
 }
