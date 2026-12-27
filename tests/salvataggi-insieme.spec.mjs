@@ -33,6 +33,9 @@ async function start(page) {
   await openApp(page);
   await openDemo(page);
   await view(page, 'registrazione');
+  // Aperto il documento, Studio annota dove stanno i brani e lo salva da sé dopo 400 ms (persistSoon); «salvato» si legge già
+  // prima. Se capitasse mentre la prova trattiene le scritture, ce ne sarebbe una in più.
+  await expect.poll(async () => !!(await read(page)).p?.anchorText).toBe(true);
   await saved(page);
 }
 /** Importa una voce per il brano n: è scritta, ma chi la salva non lo sa ancora (release 'audio'). */
@@ -68,16 +71,18 @@ async function rethink(page, words, later) {
   await page.locator('.hs-dy-later-form textarea').fill(later);
   await page.locator('.hs-dy-later-form [type=submit]').click();
 }
-/** Il progetto della piazza com'è scritto nell'archivio del browser: take, take scelte, tracce, misura. Ogni file citato c'è, e nessuno di troppo. */
+/** Il progetto della piazza com'è scritto nell'archivio del browser, e i file che ci sono. */
+const read = page => page.evaluate(t => new Promise(ok => {
+  const r = indexedDB.open('hi-storia-studio');
+  r.onsuccess = () => {
+    const x = r.result.transaction(['projects', 'audio']), { id } = JSON.parse(localStorage.getItem('tw-docs')).docs.find(d => d.title.startsWith(t));
+    const q = x.objectStore('projects').get(id), a = x.objectStore('audio').getAllKeys();
+    x.oncomplete = () => { r.result.close(); ok({ p: q.result, files: a.result }); };
+  };
+}), PIAZZA);
+/** Take, take scelte, tracce e misura di quel progetto. Ogni file citato c'è, e nessuno di troppo. */
 async function stored(page) {
-  const { p, files } = await page.evaluate(t => new Promise(ok => {
-    const r = indexedDB.open('hi-storia-studio');
-    r.onsuccess = () => {
-      const x = r.result.transaction(['projects', 'audio']), { id } = JSON.parse(localStorage.getItem('tw-docs')).docs.find(d => d.title.startsWith(t));
-      const q = x.objectStore('projects').get(id), a = x.objectStore('audio').getAllKeys();
-      x.oncomplete = () => { r.result.close(); ok({ p: q.result, files: a.result }); };
-    };
-  }), PIAZZA);
+  const { p, files } = await read(page);
   const cited = [...p.takes.map(t => t.audio), ...(p.diary || []).flatMap(e => [e.image, e.audio]).filter(Boolean).map(m => m.id)];
   return { takes: p.takes.map(t => t.name), chosen: Object.values(p.selectedTakes).map(id => (p.takes.find(t => t.id === id) || { name: 'nessuna' }).name),
     diary: (p.diary || []).map(e => [e.text, ...(e.later || []).map(l => l.text)].join(' + ')), measured: !!p.post.normCache, files: cited.sort().join() === files.sort().join() ? 'giusti' : { cited, files } };
