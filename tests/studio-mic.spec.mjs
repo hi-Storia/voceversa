@@ -101,6 +101,26 @@ test('cambiare documento durante una registrazione: la take finisce nel suo prog
   await expect.poll(async () => { const s = await studioState(page); return s.project && s.project.docId === demoDoc && s.project.takes.length; }).toBe(1);
 });
 
+for (const how of ['una take alla volta', 'consecutiva']) test(`registrazione, ${how}: un clic nell’elenco sul documento già aperto la chiude, e la take resta`, async ({ page }) => {
+  await openApp(page);
+  await openDemo(page);
+  await view(page, 'registrazione');
+  if (how === 'consecutiva') await page.locator('#hsConsecutive').check();
+  await page.locator('#hsRecBtn').click();
+  await expect.poll(() => page.evaluate(() => { const r = window.HSW.studioApi.state.recorder; return !!r && !r.counting && r.elapsed() > 1; }), { timeout: 10_000 }).toBe(true);
+  await page.locator('#hswBrand').click();
+  await page.locator('#docList .doc-item', { hasText: 'Una mattina' }).click(); // il progetto si rilegge prima che la take sia salvata
+  await expect(page.locator('.hs-rec-item').first()).toContainText('✓');
+  await page.locator('#hsNav [data-view=scrittura]').click();
+  await page.locator('.paper-editor-input').click();
+  await page.keyboard.type('Ancora. '); // un salvataggio dopo: il progetto in memoria deve averla
+  await expect.poll(() => page.evaluate(() => window.HSW.studioApi.state.track.base.includes('Ancora.'))).toBe(true);
+  await page.waitForTimeout(800);
+  await expect(page.locator('#saveStatus')).toHaveAttribute('data-state', 'saved');
+  await page.reload();
+  expect((await studioState(page)).project.takes).toHaveLength(1);
+});
+
 test('conto alla rovescia: la ripresa parte allo zero e si può annullare', async ({ page }) => {
   await openApp(page);
   await openDemo(page);

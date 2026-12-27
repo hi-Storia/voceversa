@@ -7,12 +7,12 @@ import { uiText } from './i18n.js';
 // · montage (montaggio) · library (biblioteca) · mp3 (esportazione MP3)
 // · diary (diario di lavoro).
 
-import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
+import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, whenReady, latest, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, setAsideTab } from './notes.js';
 import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
 import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
-import { openExportDialog, openCredits } from './export.js';
+import { openExportDialog, closeExportDialog, openCredits, notYet } from './export.js';
 import { loadUserSamples, closeLibrary, ask } from './library.js';
 import { exportProject, readProject, exportCollection, inspectArchive, EXTENSION } from './archive.js';
 import { buildDiary, refreshDiary as renderDiary, leaveDiaryDoc, stopVoice, quiet as diaryQuiet, diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryDirty, diaryCount, diaryLabel } from './diary.js';
@@ -88,20 +88,23 @@ async function purgeOldAudio() {
 let started = false; // catalogo e suoni propri caricati: senza, il progetto non si può mostrare
 async function loadDocProject() {
   trackOpen(); // da subito, prima di ogni attesa: il testo si può già scrivere
+  leaveDiaryDoc(); renderDiary(); // e il Diario del documento lasciato non è più lì, né da leggere né da correggere
+  closeExportDialog(); // il titolo era il suo, l'audio sarebbe dell'altro
   // Mentre Studio stesso crea un documento (archivio, esempio) il progetto
   // viene scritto prima di caricarlo: un caricamento anticipato troverebbe
   // un progetto vuoto e potrebbe salvarlo sopra quello vero.
   if (S.adopting || !started) return waiting() ? undefined : openNextView();
   const token = ++S.loadToken;
   const docId = core.docs.currentId;
+  store.reopened(docId);
   await releaseAudio();
-  leaveDiaryDoc();
   // Lasciando un documento: l'audio delle registrazioni eliminate (finora
   // recuperabile con «Annulla») viene cancellato davvero.
   store.leaveDoc();
   completeDeletions(S.project);
   S.ops = { undo: [], redo: [] }; S.ghosts = {}; S.splitting = null; S.scoreFocus = null; S.caretBrano = null; S.followed = null; S.formGuard = null; S.editingBase = null; S.editingNote = null; S.noteFocus = null;
   trackStop();
+  renderDiary(); // riaprendo lo stesso documento: ciò che si facesse adesso andrebbe sul progetto che si sta lasciando
   let p = null;
   try { p = await store.getProject(docId); } catch (e) { console.warn('[Studio]', e); }
   // Un altro cambio di documento è arrivato nel frattempo: questa risposta è vecchia.
@@ -287,23 +290,47 @@ function refresh() {
   if (S.view === 'registrazione') renderRecord();
   if (S.view === 'montaggio') { if (!S.montage.fitted) { S.montage.fitted = true; renderMix(); zoomFit(); } else renderMix(); }
   updateStatusInfo();
-  if (S.view !== 'registrazione') renderDiary(); // Registrazione lo aggiorna da sé a ogni ridisegno
+  renderDiary(); // in ogni vista, anche vuota: è del documento che si vede (si ridisegna solo se è cambiato qualcosa)
 }
 
 // ------------------------------------------------------------------ progetto portabile
 // Due file, stessa estensione .vove: il progetto di un documento e la raccolta
 // di più progetti (per esempio i lavori di un laboratorio). Vedi archive.js.
 
-/** Progetto di un documento qualsiasi di questo browser: quello aperto, o quello salvato. */
-async function projectOf(docId) {
-  if (docId === S.docId && S.project) { resolve(); await flushSaves(); return S.project; }
-  const p = await store.getProject(docId);
-  return p ? M.upgradeProject(p) : M.emptyProject(docId);
+let asked = 0; // esportazioni chieste: se una aspetta ancora il progetto e se ne chiede un'altra, vale l'ultima
+/**
+ * Un file si prepara sul progetto del documento che si vede. Se deve ancora arrivare lo si aspetta, e il pulsante
+ * Esporta lo mostra: quello in memoria è di un altro documento, e la domanda sul diario conterebbe le sue tracce.
+ * ok: che cos'altro si aspetta. false se intanto si è chiesta un'altra esportazione.
+ */
+async function exportReady(ok = ready) {
+  const mine = ++asked, b = $('#hswExportBtn');
+  if (!ok()) {
+    b.setAttribute('aria-busy', 'true');
+    await whenReady(ok);
+    if (mine !== asked) return false;
+  }
+  b.removeAttribute('aria-busy');
+  return true;
 }
-/** Esporta il progetto di un documento in un Blob .vove (non scarica). diary: false lo lascia fuori dal file (nel browser resta). */
-async function projectBlob(doc, { diary = true } = {}) {
-  const stored = await projectOf(doc.id);
-  const project = diary ? stored : { ...stored, diary: [] };
+/**
+ * Il testo e il progetto di un documento qualsiasi di questo browser, com'erano nello stesso istante. Mentre il file si
+ * prepara si può continuare a lavorare, e gli intervalli dei brani seguono il foglio: senza una copia, nel file ci
+ * sarebbero gli intervalli di un testo e le parole di un altro.
+ */
+async function contentsOf({ id }) {
+  resolve();
+  await flushSaves();
+  const project = await latest(M.emptyProject(id));
+  const doc = core.docs.docs.find(d => d.id === id);
+  if (!doc) throw new Error(uiText('il documento è stato eliminato')); // non un file con il solo testo
+  resolve();
+  return { doc: { id, title: doc.title, content: doc.content }, project: JSON.parse(JSON.stringify(project)) };
+}
+/** Esporta il progetto di un documento in un Blob .vove (non scarica). Il diario vi entra solo se chi esporta lo ha scelto (nel browser resta). */
+async function projectBlob(which, { diary = false } = {}) {
+  const { doc, project } = await contentsOf(which);
+  if (!diary) project.diary = [];
   const extra = Object.entries(project.extraSamples || {}).map(([id, s]) => ({ ...s, id }));
   const seen = new Set();
   const samples = [...S.catalog.samples, ...S.userSamples, ...extra].filter(x => !seen.has(x.id) && seen.add(x.id));
@@ -321,7 +348,11 @@ function diaryChoice(n) {
   return { box, row: h('label', { class: 'hs-check hs-exp-diary' }, box, h('span', {}, uiText`Includi il diario (${diaryLabel(n)})`, h('small', { class: 'hs-hint' }, uiText('Chi apre il file potrà leggerlo, con i nomi di chi ha scritto.')))) };
 }
 async function exportProjectFile() {
-  let diary = true;
+  const { id, title } = core.docs.current;
+  if (!await exportReady()) return;
+  const doc = core.docs.current; // la domanda, il contenuto e il nome del file sono di questo, anche se poi se ne apre un altro
+  if (doc.id !== id) { core.notify('warning', uiText`Progetto NON esportato: hai lasciato «${title || uiText('Senza titolo')}» prima che fosse pronto.`); return; }
+  let diary = false;
   const n = diaryCount(S.project);
   if (n) {
     const c = diaryChoice(n);
@@ -330,7 +361,6 @@ async function exportProjectFile() {
     diary = c.box.checked;
   }
   try {
-    const doc = core.docs.current;
     const blob = await projectBlob(doc, { diary });
     download(blob, `${core.slugify(doc.title)}${EXTENSION}`);
     core.notify('success', uiText`Progetto salvato in un file ${EXTENSION}`);
@@ -362,6 +392,8 @@ const picked = (root, name) => [...root.querySelectorAll(`input[name="${name}"]:
  * Se un progetto non si può esportare completo, la raccolta non viene creata.
  */
 async function exportCollectionFile() {
+  // Anche ciò che si sta aggiungendo: il documento è già nell'elenco, il suo progetto e il suo diario non ancora.
+  if (!await exportReady(() => ready() && !S.adopting)) return;
   if (hasDrafts()) { guardDrafts(() => exportCollectionFile(), uiText('esportare una raccolta')); return; }
   const docs = core.docs.docs.slice();
   if (!docs.length) { core.notify('info', uiText('Non ci sono documenti in questo browser.')); return; }
@@ -389,7 +421,7 @@ async function exportCollectionFile() {
   for (const [i, id] of ids.entries()) {
     const doc = docs.find(d => d.id === id);
     core.notify('info', uiText`Preparo la raccolta: ${i + 1} di ${ids.length}, «${doc.title}»…`);
-    try { items.push({ title: doc.title, blob: await projectBlob(doc, { diary: !choice || choice.box.checked }) }); } catch (e) {
+    try { items.push({ title: doc.title, blob: await projectBlob(doc, { diary: !!choice && choice.box.checked }) }); } catch (e) {
       core.notify('error', uiText`Raccolta NON esportata: il progetto «${doc.title}» non si può esportare completo (${e.message}).`);
       return;
     }
@@ -481,7 +513,8 @@ async function adoptProject(data) {
     }
     await store.putProject(project);
     S.adopting = false;
-    await loadDocProject();
+    // Chi intanto è tornato al documento di prima ha già il suo progetto: rileggerlo gli toglierebbe di mano ciò che fa.
+    if (ready()) arrived(); else await loadDocProject();
     return { lost };
   } catch (e) {
     S.adopting = false;
@@ -705,8 +738,7 @@ async function createDemo(kind = 'semplice') {
     p.edits = JSON.parse(JSON.stringify(d.edits || {}));
     mirrorNew(p);
     await store.putProject(p);
-  } finally { S.adopting = false; }
-  await loadDocProject();
+  } finally { S.adopting = false; await loadDocProject(); } // anche se non si è potuto salvare: il documento c'è, e aspetta il suo progetto
   setScorePanel(true);
   core.notify('info', uiText('Esempio dimostrativo: testo inventato, non una ricostruzione storica.'));
 }
@@ -717,10 +749,11 @@ async function createDemo(kind = 'semplice') {
 function registerExports() {
   HSW.exportSections.push(() => {
     resolve();
-    const brani = S.resolved.brani;
+    const late = !ready() && notYet;
+    const brani = late ? [] : S.resolved.brani;
     const voices = brani.filter(b => M.selectedTake(S.project, b.id)).length;
-    const noAudio = !brani.length ? uiText('Serve almeno un brano: aprilo dalla Partitura in Scrittura')
-      : !voices ? uiText('Serve almeno una voce: registrala o importala in Registrazione') : false;
+    const noAudio = late || (!brani.length ? uiText('Serve almeno un brano: aprilo dalla Partitura in Scrittura')
+      : !voices ? uiText('Serve almeno una voce: registrala o importala in Registrazione') : false);
     const audio = profile => () => {
       if (S.view !== 'montaggio') { S.montage.status = null; }
       openExportDialog({ profile, change: fn => { fn(); persist(); }, setStatus: () => {} });
@@ -731,13 +764,13 @@ function registerExports() {
         { label: uiText('MP3 narrazione'), hint: uiText('192 kbps, stereo: voce con ambienti e suoni'), icon: 'download', attrs: { 'data-export': 'audio-narrazione' }, disabled: noAudio, run: audio('narrazione') },
         { label: uiText('MP3 voce'), hint: uiText('96 kbps, mono: file leggero di sola voce'), icon: 'download', attrs: { 'data-export': 'audio-voce' }, disabled: noAudio, run: audio('voce') },
         { label: uiText('WAV master'), hint: uiText('Qualità piena, per archiviare o rielaborare'), icon: 'download', attrs: { 'data-export': 'audio-master' }, disabled: noAudio, run: audio('master') },
-        { label: uiText('Partitura narrativa stampabile'), hint: uiText('Testo e indicazioni di regia, per chi legge e registra'), icon: 'print', attrs: { 'data-export': 'score' }, disabled: !brani.length && uiText('Serve almeno un brano: aprilo dalla Partitura in Scrittura'), run: () => printScore() }
+        { label: uiText('Partitura narrativa stampabile'), hint: uiText('Testo e indicazioni di regia, per chi legge e registra'), icon: 'print', attrs: { 'data-export': 'score' }, disabled: late || (!brani.length && uiText('Serve almeno un brano: aprilo dalla Partitura in Scrittura')), run: () => printScore() }
       ]
     };
   }, () => ({
     id: 'progetto', title: uiText('Progetto modificabile'), hint: uiText('Per continuare a lavorarci, anche su un altro computer: si riapre con «Apri».'),
     items: [
-      { label: uiText`Progetto (${EXTENSION})`, hint: S.project && !M.isBlankProject(S.project) ? uiText('Questo documento: testo, partitura, registrazioni, suoni e montaggio') : uiText('Questo documento: il testo; partitura e registrazioni quando ci saranno'), icon: 'docs', attrs: { 'data-export': 'project' }, run: () => exportProjectFile() },
+      { label: uiText`Progetto (${EXTENSION})`, hint: ready() && M.isBlankProject(S.project) ? uiText('Questo documento: il testo; partitura e registrazioni quando ci saranno') : uiText('Questo documento: testo, partitura, registrazioni, suoni e montaggio'), icon: 'docs', attrs: { 'data-export': 'project' }, run: () => exportProjectFile() },
       { label: uiText`Raccolta di progetti (${EXTENSION})…`, hint: uiText('Più documenti in un solo file, per esempio i lavori di un laboratorio'), icon: 'docs', attrs: { 'data-export': 'collection' }, run: () => exportCollectionFile() }
     ]
   }));
@@ -765,6 +798,9 @@ async function init() {
   trackOpen();
   document.addEventListener('hsw:input', e => { trackInput(!!(e.detail && e.detail.replaced)); if (S.project && !waiting()) resolveSoon(); });
   document.addEventListener('hsw:doc', () => loadDocProject());
+  // Anche i documenti eliminati mentre Studio si carica: il loro progetto e le loro voci non devono restare nel browser.
+  document.addEventListener('hsw:docdeleted', e => { dropMirror(e.detail.id); store.deleteProject(e.detail.id).catch(err => console.warn('[Studio]', err)); });
+  document.addEventListener('hsw:alldeleted', () => { if (S.project) store.markDeleted(S.project.docId); store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
   buildShell();
   initAside();
   document.addEventListener('keydown', e => {
@@ -779,7 +815,7 @@ async function init() {
   // Cambio di documento con una modifica non salvata della Partitura: si
   // chiede prima (il core cambia documento solo dopo la decisione).
   HSW.docChangeGuard = proceed => {
-    if (!hasDrafts()) return false;
+    if (!hasDrafts() || store.isDeleted(S.project.docId)) return false; // il modulo di un documento eliminato non si salva più
     guardDrafts(proceed, uiText('cambiare documento'));
     return true;
   };
@@ -812,8 +848,6 @@ async function init() {
     if (b) b.addEventListener('click', e => { if (undoKey(redo)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   }
   document.addEventListener('hsw:render', () => { if (S.project) setTimeout(() => { resolve(); drawMargin(); }, 0); });
-  document.addEventListener('hsw:docdeleted', e => { dropMirror(e.detail.id); store.deleteProject(e.detail.id).catch(err => console.warn('[Studio]', err)); });
-  document.addEventListener('hsw:alldeleted', () => { store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
   window.addEventListener('resize', redrawMargin);
   // Il montaggio ha un proprio annulla/ripeti: i tasti vengono intercettati prima del core.
   document.addEventListener('keydown', onMontageKey, true);

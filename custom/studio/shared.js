@@ -209,6 +209,7 @@ export function persist(project = S.project) {
 }
 async function saveProject(project) {
   if (window.__hsSaveDelay) await new Promise(r => setTimeout(r, window.__hsSaveDelay)); // solo per i test
+  if (store.isDeleted(project.docId)) return; // eliminato mentre il salvataggio era in coda: non c'è più nulla da salvare
   // Un documento usato solo per scrivere non crea dati di Studio: il
   // progetto resta in memoria finché non contiene qualcosa.
   if (project._virtual) {
@@ -289,18 +290,48 @@ function snapshot(snaps = S.track.snaps, k = editorKey(), anchors = S.project &&
  */
 export function trackOpen() {
   if (waiting() || !core.editorEl) return;
-  const docId = core.docs.currentId;
-  if (S.project && S.project.docId === docId && S.track.docId === docId) { S.opening = null; return; }
-  const { text } = textModel();
+  const docId = core.docs.currentId, { text } = textModel(), old = S.track.base;
+  if (S.project && S.project.docId === docId && S.track.docId === docId) {
+    if (text === old) { S.opening = null; arrived(); return; }
+    // Lo stesso documento con un altro testo: un backup ripristinato. La copia segue ciò di cui si sa con
+    // certezza dove finisce; il resto si cerca dalla citazione (placeAnchors).
+    const ch = AN.diffText(old, text);
+    followMirror(docId, old, text, ch, AN.certain(old, text, ch));
+  }
   S.opening = { docId, text, key: editorKey(), mirror: readMirror(docId), base: text, steps: [], snaps: new Map() };
 }
 /** Il progetto in memoria smette di seguire il foglio: da qui il documento aperto aspetta il suo. */
 export function trackStop() {
+  // Chi lascia il documento appena ha scritto non aspetta i timer: il progetto si salva con gli intervalli dell'ultima lettera.
+  if (S.project && S.project.docId === S.track.docId && rememberAnchors(S.track.base)) persistSoon();
+  persistNow();
   S.track = { docId: null, base: '', hint: null, snaps: new Map() };
   trackOpen();
 }
 /** Il documento aperto aspetta ancora il suo progetto? */
 export const waiting = () => !!S.opening && S.opening.docId === core.docs.currentId;
+/** Il progetto in memoria è del documento che si vede, e segue il suo testo? Aprendone un altro, finché non arriva il suo, è ancora quello di prima. */
+export const ready = () => !!S.project && S.project.docId === core.docs.currentId && !waiting();
+
+const arrivals = []; // chi aspetta (whenReady)
+export const arrived = () => { for (const go of arrivals.splice(0)) go(); };
+/** Aspetta che il documento che si vede abbia il suo progetto (e ciò che chiede ok). Se intanto se ne apre un altro, aspetta quello. */
+export async function whenReady(ok = ready) { while (!ok()) await new Promise(go => arrivals.push(go)); }
+/**
+ * Il progetto su cui scrivere ciò che si è preparato aspettando. Di solito è quello dato; ma se intanto si è lasciato il
+ * documento, e magari ci si è tornati, il progetto è stato riletto: scritta sul primo, la modifica (o ciò che si è fatto
+ * dopo) sparirebbe al salvataggio seguente.
+ */
+export async function latest(project) {
+  const { docId } = project;
+  for (;;) {
+    if (docId === core.docs.currentId) await whenReady();
+    if (S.project && S.project.docId === docId) return S.project;
+    await flushSaves();
+    const p = await store.getProject(docId);
+    if (docId !== core.docs.currentId) return p ? M.upgradeProject(p) : project; // riaperto proprio adesso: si ricomincia
+  }
+}
 
 /** Una modifica del testo mentre si aspetta il progetto. */
 function noteEarly(replaced) {
@@ -314,12 +345,14 @@ function noteEarly(replaced) {
 /**
  * La copia sincrona segue la modifica anche senza il progetto: chi cambia documento o chiude la pagina
  * prima che arrivi ritrova tutto alla prossima apertura. Solo se la copia valeva per il testo di prima;
- * quelle delle versioni precedenti non dicono il tipo degli intervalli e restano come sono.
+ * quelle delle versioni precedenti non dicono il tipo degli intervalli e restano come sono. sure: quali
+ * intervalli si possono spostare; gli altri escono dalla copia.
  */
-function followMirror(docId, old, text, ch) {
+function followMirror(docId, old, text, ch, sure = () => true) {
   const m = readMirror(docId);
   if (!m || !m.a || m.fp !== AN.fingerprint(old) || Object.values(m.a).some(x => x.length < 4)) return;
-  writeMirror(docId, text, AN.mapAll(Object.fromEntries(Object.entries(m.a).map(([id, [s, e, v, kind]]) => [id, { s, e, v, kind }])), ch));
+  const kept = Object.entries(m.a).filter(([, [s, e]]) => sure(s, e));
+  writeMirror(docId, text, AN.mapAll(Object.fromEntries(kept.map(([id, [s, e, v, kind]]) => [id, { s, e, v, kind }])), ch));
 }
 
 /** Il progetto è arrivato (o è stato convertito): da qui segue il testo attuale. */
@@ -330,6 +363,7 @@ export function trackReset() {
   S.panelUsed = false;
   if (document.activeElement === core.editorEl) observeSelection(); // il cursore può essere già nel testo
   if (S.project && S.project.docId === S.track.docId) { snapshot(); mirrorAnchors(); }
+  arrived();
 }
 /** Ricorda la selezione del foglio (S.lastSel), in posizioni del testo lineare; false se non è nel foglio o il progetto non lo segue. */
 export function observeSelection() {
@@ -446,9 +480,15 @@ let persistTimer = null;
 export function persistSoon() {
   const project = S.project;
   clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => { if (project === S.project) persist(project); }, 400);
+  persistTimer = setTimeout(() => { persistTimer = null; if (project === S.project) persist(project); }, 400);
 }
-window.addEventListener('pagehide', () => { if (S.project && persistTimer) { clearTimeout(persistTimer); persistTimer = null; persist(S.project); } });
+/** Ciò che aspetta il timer si salva subito: si lascia il documento, o si chiude la pagina. */
+function persistNow() {
+  if (!S.project || !persistTimer) return;
+  clearTimeout(persistTimer); persistTimer = null;
+  persist(S.project);
+}
+window.addEventListener('pagehide', persistNow);
 
 /**
  * All'arrivo del progetto: prima i suoi intervalli trovano posto nel testo

@@ -64,6 +64,15 @@ export const idbCount = page => page.evaluate(() => new Promise(res => {
   r.onsuccess = () => { const t = r.result.transaction(['audio', 'projects']); const a = t.objectStore('audio').count(), p = t.objectStore('projects').count(); t.oncomplete = () => { res({ audio: a.result, projects: p.result }); r.result.close(); }; };
 }));
 
+/** Ciò che resta nel browser senza un documento: progetti e file (registrazioni, allegati del diario) che nessuno può più vedere. */
+export const withoutDoc = page => page.evaluate(() => new Promise(res => {
+  const docs = new Set(JSON.parse(localStorage.getItem('tw-docs')).docs.map(d => d.id)), r = indexedDB.open('hi-storia-studio');
+  r.onsuccess = () => {
+    const t = r.result.transaction(['projects', 'audio']), p = t.objectStore('projects').getAllKeys(), a = t.objectStore('audio').getAll();
+    t.oncomplete = () => { r.result.close(); res([...p.result.filter(id => !docs.has(id)).map(id => 'progetto ' + id), ...a.result.filter(x => x.docId && !docs.has(x.docId)).map(x => x.kind + ' ' + x.id)]); };
+  };
+}));
+
 /** Esporta la composizione con un profilo (finestra «Esporta…»); restituisce il file audio. */
 export async function exportAudio(page, profile = 'master', { credits = true } = {}) {
   await page.locator('#hsExportAudio').click();

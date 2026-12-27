@@ -1,0 +1,56 @@
+// Blocchi per i test: su un computer lento il progetto, le registrazioni o i suoni della Biblioteca arrivano
+// dopo il testo, e intanto la persona agisce. Il ritardo lo mette il test, senza attese a tempo: uno script
+// iniziale trattiene ciò che deve arrivare e il test lo lascia andare quando vuole.
+
+/**
+ * Predispone i blocchi: 'project' (consegna del progetto letto), 'focus' (cursore portato nel foglio dal core),
+ * 'audio' (una registrazione scritta in questo browser, ma chi l'ha salvata non lo sa ancora: un archivio che si
+ * sta aprendo, una take appena salvata), 'decode' (lettura di un file audio: una voce lunga), 'save' (salvataggio
+ * del progetto, ancora in coda), 'write' (progetto scritto, ma chi l'ha salvato non lo sa ancora), 'catalog' (elenco
+ * della Biblioteca: finché non arriva, Studio non è pronto) e 'samples' (i suoi suoni: un file che si prepara).
+ */
+export async function gates(page) {
+  await page.addInitScript(() => {
+    const on = what => sessionStorage.getItem('hs-test-' + what) === '1';
+    const gate = window.__gate = Object.fromEntries(['project', 'focus', 'audio', 'decode', 'save', 'write', 'catalog', 'samples'].map(w => [w, { on: on(w), queue: [] }]));
+    const { get } = IDBObjectStore.prototype, { transaction } = IDBDatabase.prototype;
+    IDBObjectStore.prototype.get = function (key) {
+      if (this.name === 'projects' && this.transaction.mode === 'readonly') this.transaction.hsReadsProject = true;
+      return get.call(this, key);
+    };
+    IDBDatabase.prototype.transaction = function (...args) {
+      const t = transaction.apply(this, args);
+      Object.defineProperty(t, 'oncomplete', {
+        set(done) {
+          t.addEventListener('complete', e => {
+            const g = t.hsReadsProject ? gate.project : args[1] !== 'readwrite' ? null : args[0] === 'audio' ? gate.audio : gate.write;
+            if (g && g.on) g.queue.push(() => done.call(t, e)); else done.call(t, e);
+          });
+        }
+      });
+      return t;
+    };
+    const later = window.setTimeout, load = window.fetch, { decodeAudioData } = BaseAudioContext.prototype;
+    // Prima di salvare, saveProject aspetta questo ritardo, previsto per i test: qui è un nome, che si riconosce fra i timer.
+    Object.defineProperty(window, '__hsSaveDelay', { get: () => gate.save.on && 'save' });
+    window.setTimeout = (fn, ...rest) => {
+      const g = gate.focus.on && /\beditor\.focus\(\)/.test(fn) ? gate.focus : gate.save.on && rest[0] === 'save' ? gate.save : null;
+      return g ? g.queue.push(fn) : later(fn, ...rest);
+    };
+    window.fetch = async (url, ...rest) => {
+      const g = /catalog\.json/.test(url) ? gate.catalog : /\/samples\//.test(url) ? gate.samples : null;
+      if (g && g.on) await new Promise(go => g.queue.push(go));
+      return load(url, ...rest);
+    };
+    BaseAudioContext.prototype.decodeAudioData = async function (...args) {
+      if (gate.decode.on) await new Promise(go => gate.decode.queue.push(go));
+      return decodeAudioData.apply(this, args);
+    };
+  });
+}
+/** Da adesso, e nelle pagine successive, trattiene. */
+export const hold = (page, ...what) => page.evaluate(all => { for (const w of all) { sessionStorage.setItem('hs-test-' + w, '1'); window.__gate[w].on = true; } }, what);
+/** Lascia andare ciò che era trattenuto, nell'ordine; da qui in poi non trattiene più. */
+export const release = (page, what) => page.evaluate(w => { sessionStorage.removeItem('hs-test-' + w); const g = window.__gate[w]; g.on = false; for (const go of g.queue.splice(0)) go(); }, what);
+/** Quante cose sta trattenendo. */
+export const held = (page, what) => page.evaluate(w => window.__gate[w].queue.length, what);

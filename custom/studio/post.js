@@ -51,7 +51,7 @@ const round = v => (Number.isFinite(v) ? +v.toFixed(2) : null);
  * successiva la rende da rimisurare: niente valori vecchi applicati in silenzio.
  */
 export async function ensureNormalization(onStatus) {
-  const tl = compose();
+  const project = S.project, tl = compose();
   if (!tl.post || !tl.post.normalize || !tl.normStale) return tl;
   onStatus && onStatus(uiText('Misuro il volume del mix…'));
   const base = { ...tl, mix: { ...tl.mix, normGainDb: 0 } };
@@ -59,8 +59,8 @@ export async function ensureNormalization(onStatus) {
   const rendered = await A.render(base, buffers, MEASURE_RATE);
   const m = await measureBuffer(rendered);
   const n = normalizationGain(m, tl.post.target, tl.post.ceiling);
-  S.project.post.normCache = { key: tl.key, gainDb: +n.gainDb.toFixed(2), lufs: round(m.lufs), truePeakDb: round(m.truePeakDb), reached: round(n.reached), limitedByPeak: n.limitedByPeak, limitedByMax: !!n.limitedByMax, shortfall: round(n.shortfall), silent: !!n.silent, measuredAt: Date.now() };
-  persist();
+  project.post.normCache = { key: tl.key, gainDb: +n.gainDb.toFixed(2), lufs: round(m.lufs), truePeakDb: round(m.truePeakDb), reached: round(n.reached), limitedByPeak: n.limitedByPeak, limitedByMax: !!n.limitedByMax, shortfall: round(n.shortfall), silent: !!n.silent, measuredAt: Date.now() };
+  persist(project); // misurando si può aver lasciato il documento
   return compose();
 }
 

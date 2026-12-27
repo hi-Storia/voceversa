@@ -1,53 +1,18 @@
 // Agire prima che il progetto del documento sia caricato (26/12/2026). Il testo compare subito, il suo
 // progetto (brani, indicazioni, registrazioni) arriva da IndexedDB poco dopo: su un computer lento anche
 // un secondo più tardi. Ciò che la persona fa in quell'intervallo deve valere come se il progetto ci
-// fosse già. Il ritardo lo mette il test, senza attese a tempo: uno script iniziale trattiene la consegna
-// del progetto letto e, a parte, i timer con cui il core porta il cursore nel foglio e la scrittura delle
-// registrazioni di un archivio; il test li lascia andare quando vuole. Gesti reali; il modello si legge
-// solo per verificare.
+// fosse già. Il ritardo lo mette il test, senza attese a tempo (gates.mjs). Gesti reali; il modello si
+// legge solo per verificare.
 import fs from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { openApp, newDoc, editor, projectLoaded } from './helpers.mjs';
 import { openDemo, openScore, openBrano, studioReady, exportMenu, importVoice, view } from './studio-helpers.mjs';
 import { clickAfter, clickBefore, dragSelect } from './cupolotta.mjs';
+import { gates, hold, release } from './gates.mjs';
 
 test.describe.configure({ timeout: 90_000 });
 
 const PIAZZA = 'Una mattina in piazza', PORTO = 'Temporale sul porto';
-
-/**
- * Predispone i blocchi: 'project' (consegna del progetto letto), 'focus' (cursore portato nel foglio dal core)
- * e 'audio' (registrazioni di un archivio scritte in questo browser: finché durano, il file si sta aprendo).
- */
-async function gates(page) {
-  await page.addInitScript(() => {
-    const on = what => sessionStorage.getItem('hs-test-' + what) === '1';
-    const gate = window.__gate = Object.fromEntries(['project', 'focus', 'audio'].map(w => [w, { on: on(w), queue: [] }]));
-    const { get } = IDBObjectStore.prototype, { transaction } = IDBDatabase.prototype;
-    IDBObjectStore.prototype.get = function (key) {
-      if (this.name === 'projects' && this.transaction.mode === 'readonly') this.transaction.hsReadsProject = true;
-      return get.call(this, key);
-    };
-    IDBDatabase.prototype.transaction = function (...args) {
-      const t = transaction.apply(this, args);
-      Object.defineProperty(t, 'oncomplete', {
-        set(done) {
-          t.addEventListener('complete', e => {
-            const g = t.hsReadsProject ? gate.project : args[0] === 'audio' && args[1] === 'readwrite' ? gate.audio : null;
-            if (g && g.on) g.queue.push(() => done.call(t, e)); else done.call(t, e);
-          });
-        }
-      });
-      return t;
-    };
-    const later = window.setTimeout;
-    window.setTimeout = (fn, ...rest) => (gate.focus.on && /\beditor\.focus\(\)/.test(fn) ? gate.focus.queue.push(fn) : later(fn, ...rest));
-  });
-}
-/** Da adesso, e nelle pagine successive, trattiene. */
-const hold = (page, ...what) => page.evaluate(all => { for (const w of all) { sessionStorage.setItem('hs-test-' + w, '1'); window.__gate[w].on = true; } }, what);
-/** Lascia andare ciò che era trattenuto, nell'ordine; da qui in poi non trattiene più. */
-const release = (page, what) => page.evaluate(w => { sessionStorage.removeItem('hs-test-' + w); const g = window.__gate[w]; g.on = false; for (const go of g.queue.splice(0)) go(); }, what);
 
 const arrived = page => page.evaluate(() => {
   const { core, studioApi } = window.HSW, S = studioApi && studioApi.state, id = core.docs.currentId;

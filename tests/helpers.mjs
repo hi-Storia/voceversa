@@ -83,6 +83,39 @@ export async function selectDoc(page, id) {
   } else await page.locator(`.doc-tab[data-id="${id}"]`).click();
 }
 
+/**
+ * Elimina dall'elenco il documento il cui titolo contiene il testo dato (solo nella build). Non aspetta il
+ * progetto di quello che compare: chi elimina il documento aperto può agire subito.
+ */
+export async function deleteDoc(page, title) {
+  const brand = page.locator('#hswBrand'), wasOpen = await brand.getAttribute('aria-expanded') === 'true';
+  if (!wasOpen) await brand.click();
+  const items = page.locator('#docList .doc-item'), n = await items.count(), item = items.filter({ hasText: title }).first();
+  await item.hover();
+  await item.locator('[data-hsw-upstream-title="Delete"]').click();
+  await page.locator('#confirmOk').click();
+  await expect(items).toHaveCount(Math.max(1, n - 1)); // eliminato l'ultimo, se ne crea uno vuoto
+  if (wasOpen) return;
+  await brand.click();
+  // Finché l'elenco si chiude il foglio scorre di lato: un clic nel testo cadrebbe qualche lettera più in là.
+  await page.evaluate(() => Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished)));
+}
+
+/** «Elimina i documenti da questo browser», dal pannello «I tuoi dati» (solo nella build). */
+export async function deleteAll(page) {
+  await page.locator('#hswPrivacyBtn').click();
+  await page.locator('#hswClearBtn').click();
+  await page.locator('#confirmOk').click();
+}
+
+/** Tiene tutti gli avvisi comparsi nella pagina: spariscono da soli, e contarli dopo non dice se ci sono stati. */
+export const recordNotices = page => page.addInitScript(() => {
+  window.__notices = [];
+  new MutationObserver(all => { for (const n of all.flatMap(m => [...m.addedNodes])) if (n.classList && n.classList.contains('notification')) window.__notices.push(n); }).observe(document, { childList: true, subtree: true });
+});
+/** Gli avvisi comparsi da quando la pagina è aperta: 'warning Testo…', nell'ordine. */
+export const notices = page => page.evaluate(() => window.__notices.map(n => `${[...n.classList].find(c => ['success', 'info', 'warning', 'error'].includes(c))} ${n.textContent.replace(/\s+/g, ' ').trim()}`));
+
 /** Apre il menu (build) o la finestra (originale) di esportazione. */
 export async function openExport(page) {
   if (await isEdition(page)) {

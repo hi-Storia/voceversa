@@ -15,6 +15,8 @@
 .hs-nav button:hover { color: var(--text); }
 .hs-nav button.active { color: var(--accent); border-bottom-color: var(--accent); }
 .hs-nav button[aria-busy=true] { color: var(--accent); cursor: progress; } /* scelta: si apre appena arriva il progetto */
+#hswExportBtn[aria-busy=true] { cursor: progress; animation: hs-pulse 1.4s infinite; } /* chiesto: il file si prepara appena arriva il progetto */
+@media (prefers-reduced-motion: reduce) { #hswExportBtn[aria-busy=true] { animation: none; background: var(--accent-2); } }
 .hs-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -6px; border-radius: 10px; }
 @media (max-width: 1100px) { .hs-nav button { padding: 0 10px; gap: 6px; } }
 @media (max-width: 760px) { .hs-nav { width: 100%; } .hs-nav button { flex: 1 1 0; justify-content: center; padding: 0 4px; } }
@@ -1805,7 +1807,7 @@ body[data-hs-studio-view="montaggio"].hs-mix-msg #hsStatusInfo { display: none; 
 .hs-dy-link .hs-dy-icon { width: 14px; height: 14px; }
 .hs-takes-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 
-.hs-diary { width: 400px; flex-shrink: 0; overflow-y: auto; box-sizing: border-box; background: #FFFFFF; border-left: 1px solid var(--hs-dy-line); color: var(--hs-ink); font-family: var(--hs-font); }
+.hs-diary { width: 400px; flex-shrink: 0; overflow-y: auto; box-sizing: border-box; background: #FFFFFF; border-left: 1px solid var(--hs-dy-line); color: var(--hs-ink); font-family: var(--hs-font); outline: none; }
 .hs-diary[hidden] { display: none; }
 .hs-diary *, .hs-dy-reader * { box-sizing: border-box; }
 /* In Scrittura prende il posto del pannello (che torna com'era chiudendolo): il foglio resta leggibile. */
@@ -1942,6 +1944,8 @@ body[data-hs-studio-view="montaggio"].hs-mix-msg #hsStatusInfo { display: none; 
 .hs-dy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .hs-dy-actions .hs-mini { margin-left: auto; }
 .hs-dy-empty { margin: 4px 0 14px; font-size: 13px; color: var(--hs-muted); }
+.hs-dy-wait { animation: hs-dy-wait 0s .3s both; } /* il progetto arriva quasi sempre prima: l'attesa si dice solo se dura */
+@keyframes hs-dy-wait { from { opacity: 0; } }
 .hs-dy-undo { margin: 0 0 12px; padding: 8px 10px; border-radius: 9px; background: var(--hs-soft); font-size: 13px; }
 .hs-dy-foot { margin: 16px 0 0; }
 

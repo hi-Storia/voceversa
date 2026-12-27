@@ -253,9 +253,24 @@
       if (this.currentId !== before) queueMicrotask(() => emit('hsw:doc', { id: this.currentId }));
       return r;
     });
+    // Eliminando il documento aperto il core ne mostra un altro senza passare da `select`: anche qui la storia
+    // di Annulla riparte dal testo che compare (altrimenti vi scriverebbe quello eliminato) e il cambio viene
+    // segnalato, appena il foglio lo mostra.
     wrap(DocumentStore.prototype, 'DocumentStore', 'delete', orig => function (id) {
+      const before = this.currentId;
       const r = orig.apply(this, arguments);
       emit('hsw:docdeleted', { id });
+      if (this.currentId !== before) {
+        this.resetHistory(this.current.content);
+        queueMicrotask(() => emit('hsw:doc', { id: this.currentId }));
+      }
+      return r;
+    });
+    // Lo stesso per un backup che sostituisce tutti i documenti: senza avviso Studio resterebbe sul progetto di prima.
+    wrap(DocumentStore.prototype, 'DocumentStore', 'importAll', orig => function () {
+      const r = orig.apply(this, arguments);
+      this.resetHistory(this.current.content);
+      queueMicrotask(() => emit('hsw:doc', { id: this.currentId }));
       return r;
     });
     wrap(DocumentStore.prototype, 'DocumentStore', 'rename', orig => function (id, title) {
@@ -288,12 +303,12 @@
     for (const type of ['pointerdown', 'keydown', 'beforeinput']) document.addEventListener(type, inText, true);
     document.addEventListener('hsw:doc', () => { placed = false; }); // un altro testo (ogni timer del core è seguito da questo avviso)
     // Lo stesso se l'utente sta scrivendo in un altro campo (titolo, ricerca,
-    // moduli di Studio): le lettere finirebbero nel documento.
+    // moduli di Studio, il Diario che aspetta il progetto): le lettere finirebbero nel documento.
     wrap(Editor.prototype, 'Editor', 'focus', orig => function () {
       if (placed) return;
       const a = document.activeElement;
       const typingElsewhere = a && a !== document.body && a !== this.editorEl &&
-        (a.matches('input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), textarea, select') ||
+        (a.matches('input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), textarea, select, #hsDiary') ||
          (a.isContentEditable && !(this.editorEl && this.editorEl.contains(a))));
       if (typingElsewhere) return;
       const r = orig.apply(this, arguments);
@@ -344,6 +359,11 @@
     wrap(P, 'UI', 'createNewDoc', orig => function () {
       if (docChangeGuarded(() => orig.apply(this, arguments))) return;
       return orig.apply(this, arguments);
+    });
+    // Un backup che sostituisce tutto cambia anche il documento aperto.
+    wrap(P, 'UI', 'importJson', orig => function (file) {
+      if (file && docChangeGuarded(() => orig.call(this, file))) { $('#importFile').value = ''; return; } // lo stesso file si può scegliere di nuovo
+      return orig.call(this, file);
     });
 
     wrap(P, 'UI', 'notify', orig => function (type, message) {
@@ -1338,6 +1358,7 @@
     if (focusBack) anchor.focus();
   }
   HSW.closePopover = closePopover;
+  document.addEventListener('hsw:doc', () => closePopover(false)); // un menu aperto parla ancora del documento di prima
   function popover(anchor, { id, label, cls = '', align = 'left', build }) {
     const wasOpen = openPop && openPop.anchor === anchor;
     closePopover(false);

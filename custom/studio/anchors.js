@@ -240,6 +240,18 @@ export function mapAll(anchors, ch) {
   return out;
 }
 
+/**
+ * Un testo sostituito per intero (un backup ripristinato): che cosa sia successo in mezzo non si sa. Di un intervallo si
+ * sa con certezza dove finisce se non tocca la zona cambiata o la contiene tutta. La zona può valere in più punti:
+ * «Qualcuno…» che torna prima di «Quando…» può cominciare anche dopo «Qua». Contano tutti.
+ */
+export function certain(old, neu, ch) {
+  const n = ch.del || ch.ins.length, z = ch.del ? old : neu, to = ch.at + ch.del;
+  let from = ch.at;
+  if (!ch.del || !ch.ins) while (from > 0 && z[from - 1] === z[from + n - 1]) from--;
+  return (s, e) => e < from || s > to || (ch.del ? s <= from && e >= to : s < from && e > to);
+}
+
 // ------------------------------------------------------------------ citazioni
 export const QUOTE_CONTEXT = 32;
 /** Citazione di un intervallo: testo e contesto prima e dopo. */

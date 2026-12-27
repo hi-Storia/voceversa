@@ -185,6 +185,7 @@
   "questo browser non permette di usare il microfono (serve HTTPS o localhost)": "microphone access requires HTTPS or localhost in this browser",
   "MediaRecorder non disponibile": "MediaRecorder unavailable",
   "registrazione annullata": "recording canceled",
+  "il documento è stato eliminato": "the document was deleted",
   "errore di registrazione": "recording error",
   "questo browser non permette la registrazione consecutiva": "this browser does not support continuous recording",
   "dissolvenza in entrata": "fade-in",
@@ -2016,5 +2017,10 @@
   "Suoni, scrittura, diario, dati": "Sounds, writing, journal, data",
   "Scheda di lavoro · rispondi a ciò che vuoi": "Worksheet · answer what you like",
   "Nel montaggio:": "In the edit:",
-  "Il diario propone una scheda a passi quando verifichi un appunto, confronti due letture o completi le voci. Il foglio libero resta sempre a disposizione.": "The journal offers a step-by-step worksheet when you review a note, compare two readings or record the last missing passage. The blank page is always available."
+  "Il diario propone una scheda a passi quando verifichi un appunto, confronti due letture o completi le voci. Il foglio libero resta sempre a disposizione.": "The journal offers a step-by-step worksheet when you review a note, compare two readings or record the last missing passage. The blank page is always available.",
+  "Apro il diario di questo documento…": "Opening this document’s journal…",
+  "Diario di «{0}»: {1}": "Journal of “{0}” · {1}",
+  "Progetto NON esportato: hai lasciato «{0}» prima che fosse pronto.": "Project NOT exported. You left “{0}” before it was ready.",
+  "Il progetto di questo documento sta arrivando: riprova fra un momento": "This document’s project is still loading. Try again in a moment",
+  "hai lasciato il documento prima che fosse pronta": "you left the document before it was ready"
 }

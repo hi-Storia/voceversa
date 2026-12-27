@@ -23,13 +23,15 @@ import { uiText } from './i18n.js';
 //     (preferenza del browser): al posto del foglio, una scheda di lavoro a passi numerati, diversa
 //     per ogni soggetto; per una singola traccia si può sempre tornare al foglio libero. Spenta, nel
 //     cassetto non ne resta segno: né selettore, né inviti, né domande;
+//   - il cassetto è del documento che si vede. Aprendone un altro, finché non arriva il suo progetto
+//     (shared.js, ready) non mostra tracce né campi: S.project è ancora quello di prima;
 //   - ogni domanda si può ignorare; la risposta sta nell'allegato a cui si riferisce
 //     (answers: [{ key, q, a, ref? }], con la domanda com'era scritta). Senza un soggetto preciso
 //     l'allegato è kind «lavoro», che esiste solo se si è risposto;
 //   - il diario non entra nel testo, nella Partitura, nella composizione né
 //     nell'audio esportato.
 
-import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, latest } from './shared.js';
 import { selection, excerpt } from './score.js';
 import { recPrefs, stopTakeAudio, stopMonitor } from './record.js';
 import { ask } from './library.js';
@@ -43,6 +45,7 @@ const PREFS = 'hs-diary-prefs'; // { mode, no: { documento: [inviti a cui si è 
 
 const D = {
   open: false,
+  early: null,         // documento per cui si è aperto il diario prima che arrivasse il progetto
   drafts: new Map(),   // bozze per documento: cambiare documento non le perde
   removed: null,       // ultima traccia eliminata: { docId, entry, index }
   later: null,         // ripensamento in corso: { docId, entry, text }
@@ -51,7 +54,6 @@ const D = {
   top: false,          // il prossimo ridisegno parte dall'alto (si è aperto il diario su qualcosa)
   rec: null,           // nota a voce in corso
   player: null,
-  saving: false,
   urls: new Map(),     // id del file → indirizzo locale
   moments: new Set(),  // momenti in cui una domanda ha senso, accaduti in questa sessione
   done: new Set(),     // inviti già accolti o rimandati
@@ -92,7 +94,7 @@ const written = a => [(a.answers || []).filter(x => x.a.trim()).map(x => x.a), (
 const answered = a => (a.answers || []).some(x => x.a.trim());
 /** Contiene qualcosa di scritto o registrato che andrebbe perso? (un allegato si rimette con un clic) */
 const isDirty = d => !!d && draftKey(d) !== d.base;
-const currentDraft = () => D.drafts.get(S.docId) || null;
+const currentDraft = () => D.drafts.get(core.docs.currentId) || null;
 function ensureDraft() {
   if (!currentDraft()) { const d = newDraft(); d.base = draftKey(d); D.drafts.set(S.docId, d); }
   return currentDraft();
@@ -101,8 +103,14 @@ function dropDraft(d) {
   for (const m of [d.image, d.audio]) if (m && m.url && !m.id) URL.revokeObjectURL(m.url);
   if (D.drafts.get(d.docId) === d) D.drafts.delete(d.docId);
 }
+/**
+ * Il documento di una bozza c'è ancora? Un backup che sostituisce tutto può averlo tolto. La bozza resta in memoria, se
+ * il documento tornasse, ma non è più «da salvare»: non si potrebbe raggiungere.
+ */
+const reachable = x => core.docs.docs.some(d => d.id === x.docId);
+const laterDirty = () => !!(D.later && D.later.text.trim()) && reachable(D.later);
 /** Bozze da salvare: valgono per l'avviso alla chiusura della pagina e per il cambio di lingua. */
-export const diaryDirty = () => !!D.rec || !!(D.later && D.later.text.trim()) || [...D.drafts.values()].some(isDirty);
+export const diaryDirty = () => !!D.rec || laterDirty() || [...D.drafts.values()].some(d => isDirty(d) && reachable(d));
 function syncDirty() {
   HSW.setDirty(SAVE, diaryDirty() ? uiText('Una traccia del diario non è ancora salvata') : false);
   const b = $('#hsDiaryBtn');
@@ -282,7 +290,7 @@ export function diaryInvite(kind, id = null) {
   const k = `${kind}:${id || ''}`, end = () => { D.moments.delete(S.docId + '|' + k); D.done.add(S.docId + '|' + k); box.remove(); };
   const box = h('div', { class: 'hs-dy-invite', role: 'group', 'aria-label': uiText('Invito del diario'), 'data-invite': kind },
     h('p', {}, sheetOf({ kind, facts: { status: 'verificato' } }).steps[0].q),
-    h('div', { class: 'hs-row' }, btn(uiText('Rispondi nel diario'), () => { end(); openDiary(kind, id); }, { cls: 'btn btn-sm btn-primary hs-dy-primary' }),
+    h('div', { class: 'hs-row' }, btn(uiText('Rispondi nel diario'), () => { if (ready()) end(); openDiary(kind, id); }, { cls: 'btn btn-sm btn-primary hs-dy-primary' }),
       btn(uiText('Non ora'), () => { end(); setPrefs(p => { (p.no[S.docId] = p.no[S.docId] || []).push(k); }); }, { cls: 'hsw-linklike', title: uiText('Per questo non te lo chiederemo più: il diario resta nella barra in alto') })));
   return box;
 }
@@ -395,7 +403,8 @@ async function startVoice(d) {
     syncDirty();
     render('voice-stop');
   } catch (e) {
-    if (D.rec === mine) D.rec = null;
+    if (D.rec !== mine) return; // intanto si è chiusa la nota o lasciato il documento
+    D.rec = null;
     syncDirty();
     say('error', e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? uiText('Il browser non ha concesso il microfono: consentilo dall’icona nella barra degli indirizzi.')
       : e && e.name === 'NotFoundError' ? uiText('Nessun microfono trovato.') : uiText`Impossibile registrare: ${(e && e.message) || e}`);
@@ -409,15 +418,15 @@ export async function stopVoice() {
   clearInterval(mine.timer);
   if (!mine.rec) { syncDirty(); render(); return; } // il microfono non era ancora aperto
   const elapsed = mine.rec.elapsed();
+  let error = '';
   try {
     const blob = await mine.rec.stop();
     let duration = elapsed;
     try { duration = await A.decodeDuration(blob); } catch (e) { /* resta la durata misurata */ }
     if (mine.d.audio && !mine.d.audio.id) URL.revokeObjectURL(mine.d.audio.url);
     mine.d.audio = { blob, mime: (blob.type || 'audio/webm').split(';')[0], duration: +duration.toFixed(2), url: URL.createObjectURL(blob) };
-  } catch (e) { D.message = { kind: 'error', text: uiText`Nota a voce non riuscita: ${e.message || e}` }; }
-  syncDirty();
-  render('voice');
+  } catch (e) { error = uiText`Nota a voce non riuscita: ${e.message || e}`; }
+  finish(mine.d.docId, error, 'voice');
 }
 
 // ------------------------------------------------------------------ salvataggio
@@ -453,15 +462,17 @@ async function commit(change, files = [], project = S.project) {
 const strip = m => { const { blob, url, ...rest } = m; return rest; };
 async function save() {
   const d = currentDraft();
-  if (!d || D.saving || D.rec) return;
+  if (!d || d.saving || D.rec || !ready()) return;
   addAuthor(d);
   if (!canSave(d)) { say('error', asks(d) ? uiText('Rispondi ad almeno una domanda, oppure aggiungi un testo, un’immagine o una nota a voce.') : uiText('Scrivi qualcosa, oppure aggiungi un’immagine, una nota a voce o ciò che hai davanti.'), 'text'); return; }
-  D.saving = true; D.message = null;
+  d.saving = true; D.message = null;
   render();
-  const project = S.project, now = new Date().toISOString(), files = [], media = {};
-  let id = null;
+  const mine = S.project, now = new Date().toISOString(), files = [], media = {};
+  let id = null, error = '';
   try {
     await d.pending;
+    const project = await latest(mine); // aspettando si può aver lasciato il documento, ed esserci tornati
+    if (store.isDeleted(project.docId)) { syncDirty(); return; } // con il documento se n'è andata anche la bozza
     for (const [k, kind] of [['image', 'diario-immagine'], ['audio', 'diario-audio']]) {
       const m = d[k];
       if (!m) continue;
@@ -482,16 +493,13 @@ async function save() {
     const entry = { ...keep, id, createdAt: old ? old.createdAt : now, ...(old ? { modifiedAt: now } : {}), authors: [...d.authors], text: d.text.trim(), ...media,
       ...(copies.length ? { attachments: copies } : {}) };
     await commit(entries => (old ? entries.map(e => (e.id === id ? entry : e)) : [...entries, entry]), files, project);
-    if (old) for (const k of ['image', 'audio']) if (old[k] && (!media[k] || media[k].id !== old[k].id)) S.pendingAudioDelete.push(old[k].id);
+    // I file sostituiti si cancellano lasciando il documento; se lo si è già lasciato, alla prossima apertura (pruneDiary).
+    if (old) for (const k of ['image', 'audio']) if (old[k] && (!media[k] || media[k].id !== old[k].id)) (project.pendingAudioDelete = project.pendingAudioDelete || []).push(old[k].id);
     dropDraft(d);
     D.fresh = id;
-    D.message = { kind: 'ok', text: uiText('Traccia salvata nel diario.') };
-  } catch (e) {
-    D.message = { kind: 'error', text: uiText`La traccia NON è stata salvata (${e.message || e.name}). È ancora qui: riprova.` };
-  }
-  D.saving = false;
-  syncDirty();
-  render(id && D.fresh === id ? 'entry-' + id : 'text');
+  } catch (e) { error = uiText`La traccia NON è stata salvata (${e.message || e.name}). È ancora qui: riprova.`; }
+  d.saving = false;
+  finish(d.docId, error, error ? 'text' : 'entry-' + id, { kind: 'ok', text: uiText('Traccia salvata nel diario.') });
 }
 function editEntry(e) {
   const d = { ...newDraft(), editing: e.id, free: !(e.attachments || []).some(answered), text: e.text || '', authors: [...(e.authors || [])], image: e.image ? { ...e.image } : null, audio: e.audio ? { ...e.audio } : null, attachments: JSON.parse(JSON.stringify(e.attachments || [])) };
@@ -506,13 +514,12 @@ async function cancelDraft() {
   if (!d) return;
   if (isDirty(d) && !await ask({ title: d.editing ? uiText('Lasciare la traccia com’era?') : uiText('Buttare via la bozza?'), text: d.editing ? uiText('Le correzioni non salvate andranno perse.') : uiText('Ciò che hai scritto o registrato in questa bozza andrà perso. Le tracce già salvate restano.'), ok: d.editing ? uiText('Lascia com’era') : uiText('Butta via'), cancel: uiText('Continua a scrivere'), danger: true })) return;
   dropDraft(d);
-  D.message = null;
-  syncDirty();
-  render(list().length ? 'new' : 'text');
+  finish(d.docId, '', list().length ? 'new' : 'text');
 }
 /** Eliminare si può sempre, e si può annullare finché si resta nel documento. */
 async function removeEntry(e) {
   const index = list().indexOf(e), project = S.project;
+  let error = '';
   try {
     // Anche senza Web Locks (HTTP) un'altra scheda può fare pulizia. Teniamo
     // i Blob della sola traccia annullabile finché si resta nel documento.
@@ -523,45 +530,44 @@ async function removeEntry(e) {
     D.removed = { docId: S.docId, entry: e, index, files: files.filter(f => f && f.docId === project.docId) };
     for (const m of [e.image, e.audio]) if (m && m.id) S.pendingAudioDelete.push(m.id);
     if (D.later && D.later.entry === e.id) D.later = null;
-    D.message = null;
-  } catch (err) { D.message = { kind: 'error', text: uiText`Eliminazione non riuscita: ${err.message || err}` }; }
-  render('undo');
+  } catch (err) { error = uiText`Eliminazione non riuscita: ${err.message || err}`; }
+  finish(project.docId, error, 'undo');
 }
 async function restoreEntry() {
   const r = D.removed;
   if (!r || r.docId !== S.docId) return;
+  let error = '';
   try {
     await commit(entries => { entries.splice(Math.min(r.index, entries.length), 0, r.entry); return entries; }, r.files);
     if (D.removed !== r) return;
     for (const m of [r.entry.image, r.entry.audio]) if (m) S.pendingAudioDelete = S.pendingAudioDelete.filter(id => id !== m.id);
     D.removed = null; D.fresh = r.entry.id;
-  } catch (err) { D.message = { kind: 'error', text: uiText`Ripristino non riuscito: ${err.message || err}` }; }
-  render('entry-' + r.entry.id);
+  } catch (err) { error = uiText`Ripristino non riuscito: ${err.message || err}`; }
+  finish(r.docId, error, 'entry-' + r.entry.id);
 }
 /** Ripensamento: una riga con la sua data, sotto la traccia. Ciò che si pensava allora resta. */
 async function saveLater() {
   const l = D.later;
   if (!l || !l.text.trim()) return;
   const add = { createdAt: new Date().toISOString(), text: l.text.trim() };
+  let error = '';
   try {
     await commit(entries => entries.map(e => (e.id === l.entry ? { ...e, later: [...(e.later || []), add] } : e)));
-    D.later = null; D.message = null;
-  } catch (err) { D.message = { kind: 'error', text: uiText`Il ripensamento NON è stato salvato (${err.message || err}). È ancora qui: riprova.` }; }
-  syncDirty();
-  render('entry-' + l.entry);
+    D.later = null;
+  } catch (err) { error = uiText`Il ripensamento NON è stato salvato (${err.message || err}). È ancora qui: riprova.`; }
+  finish(l.docId, error, 'entry-' + l.entry);
 }
 async function setImage(d, file) {
   if (!file) return;
-  D.message = { kind: '', text: uiText('Preparo l’immagine…') };
+  if (d.docId === core.docs.currentId) D.message = { kind: '', text: uiText('Preparo l’immagine…') }; // mentre si sceglieva può essersi aperto un altro documento
   render();
+  let error = '';
   try {
     const m = await optimizeImage(file);
     if (d.image && !d.image.id) URL.revokeObjectURL(d.image.url);
     d.image = { ...m, url: URL.createObjectURL(m.blob) };
-    D.message = null;
-  } catch (e) { D.message = { kind: 'error', text: uiText`Immagine non aggiunta: ${e.message || e}.` }; }
-  syncDirty();
-  render('image');
+  } catch (e) { error = uiText`Immagine non aggiunta: ${e.message || e}.`; }
+  finish(d.docId, error, 'image');
 }
 
 // ------------------------------------------------------------------ come si mostra
@@ -698,7 +704,7 @@ function entryCard(e, last) {
         btn(uiText('Annulla'), () => { D.later = null; syncDirty(); render('entry-' + e.id); })))
       : h('div', { class: 'hs-dy-actions' },
         last ? btn(uiText('Correggi'), () => editEntry(e), { cls: 'hsw-linklike', disabled: writing, title: writing ? uiText('Prima salva o annulla la bozza in corso') : uiText('L’ultima traccia si può ancora correggere') }) : null,
-        btn(uiText('Aggiungi un ripensamento'), () => { D.later = { docId: S.docId, entry: e.id, text: '' }; render('later'); }, { cls: 'hsw-linklike', disabled: !!(D.later && D.later.text.trim()) }),
+        btn(uiText('Aggiungi un ripensamento'), () => { D.later = { docId: S.docId, entry: e.id, text: '' }; render('later'); }, { cls: 'hsw-linklike', disabled: laterDirty() }),
         h('button', { type: 'button', class: 'hs-mini hs-danger', title: uiText('Elimina la traccia'), 'aria-label': uiText`Elimina la traccia del ${when(e.createdAt)}`, html: icon('trash'), onclick: () => removeEntry(e) })));
 }
 function area(fk, value, oninput, rows = 6, placeholder = null) {
@@ -736,8 +742,8 @@ function composer(d) {
     file, toolRow(d, file),
     h('div', { class: 'hs-dy-who' }, h('label', { for: 'hsDyAuthor' }, uiText('Chi scrive')), chips, author, h('p', { class: 'hs-hint' }, uiText('Facoltativo: bastano il nome di battesimo, le iniziali o il nome del gruppo.'))),
     h('div', { class: 'hs-row hs-dy-save' },
-      h('button', { type: 'submit', class: 'btn btn-primary btn-sm hs-dy-primary', id: 'hsDySave', disabled: D.saving || !!D.rec }, D.saving ? uiText('Salvo…') : d.editing ? uiText('Salva la correzione') : uiText('Salva nel diario')),
-      list().length || isDirty(d) || d.attachments.some(kept) ? btn(uiText('Annulla'), cancelDraft, { id: 'hsDyCancel', disabled: D.saving || !!D.rec }) : null));
+      h('button', { type: 'submit', class: 'btn btn-primary btn-sm hs-dy-primary', id: 'hsDySave', disabled: d.saving || !!D.rec }, d.saving ? uiText('Salvo…') : d.editing ? uiText('Salva la correzione') : uiText('Salva nel diario')),
+      list().length || isDirty(d) || d.attachments.some(kept) ? btn(uiText('Annulla'), cancelDraft, { id: 'hsDyCancel', disabled: d.saving || !!D.rec }) : null));
 }
 /** Strumenti della bozza: immagine, nota a voce e ciò che si ha davanti in questo ambiente. */
 function toolRow(d, file) {
@@ -772,13 +778,24 @@ function pickTakes(d, a, ids) {
 }
 
 function say(kind, text, focus = null) { D.message = { kind, text }; render(focus); }
+/**
+ * Fine di un'operazione sul diario di un documento. Se intanto se ne è aperto un altro, il cassetto che si vede non
+ * la riguarda: né messaggi né cursore; solo un errore si dice, con un avviso.
+ */
+function finish(docId, error, focus, ok = null) {
+  const here = docId === core.docs.currentId, doc = core.docs.docs.find(d => d.id === docId);
+  syncDirty();
+  if (here) D.message = error ? { kind: 'error', text: error } : ok;
+  else if (error && doc) core.notify('error', uiText`Diario di «${doc.title || uiText('Senza titolo')}»: ${error}`);
+  render(here ? focus : null); // anche l'altro: finché un ripensamento si salva, i suoi pulsanti sono spenti
+}
 
 /** Ridisegna il cassetto; focus: chiave (data-fk) del controllo su cui tornare. */
 export function render(focus = null) {
   const el = $('#hsDiary');
   if (!el) return;
   // Mentre si registra una take il diario si fa da parte: la bozza resta, e torna dopo.
-  const show = D.open && !!S.project && !S.recorder;
+  const show = D.open && !S.recorder;
   const was = !el.hidden;
   el.hidden = !show;
   document.body.classList.toggle('hs-diary-open', show);
@@ -792,20 +809,30 @@ export function render(focus = null) {
   syncDirty();
   if (was !== show && S.view === 'scrittura') hooks.drawMargin();
   if (!show) { if (was) quiet(); return; }
+  const arrived = ready(), entries = arrived ? chronological().reverse() : [], n = entries.length;
+  const head = h('header', { class: 'hs-dy-head' },
+    h('h2', { id: 'hsDyTitle' }, uiText('Diario')),
+    h('div', { class: 'hs-dy-head-tools' },
+      n ? btn(uiText('Leggi'), openReader, { id: 'hsDyRead', ui: 'docs', title: uiText('Rileggi le tracce dalla prima, una alla volta') }) : null,
+      n ? h('button', { type: 'button', class: 'hs-mini', id: 'hsDyPrint', title: uiText('Stampa o salva in PDF'), 'aria-label': uiText('Stampa o salva in PDF'), html: sicon('print'), onclick: printDiary }) : null,
+      h('button', { type: 'button', class: 'hs-mini', id: 'hsDyClose', title: uiText('Chiudi il diario'), 'aria-label': uiText('Chiudi il diario'), html: sicon('close'), onclick: () => closeDiary() })),
+    h('p', {}, uiText('Lascia una traccia di questo momento.')));
+  el.setAttribute('aria-busy', String(!arrived));
+  if (!arrived) { // il documento è cambiato, il suo diario sta arrivando: di quello di prima non resta nulla
+    const writing = el.contains(document.activeElement);
+    el.replaceChildren(head, h('div', { class: 'hs-dy-body' }, h('p', { class: 'hs-dy-empty hs-dy-wait', role: 'status' }, uiText('Apro il diario di questo documento…'))));
+    if (writing) el.focus({ preventScroll: true }); // chi stava scrivendo qui: le lettere seguenti non devono finire nel foglio, né valere come scorciatoie
+    return;
+  }
   const scroll = el.scrollTop, active = document.activeElement;
   if (!focus && active && el.contains(active)) focus = active.dataset.fk || null;
+  // Aperto mentre il progetto arrivava: il cursore va dove si scrive, se intanto la persona non si è messa a fare altro.
+  if (!focus && D.early === core.docs.currentId && (!active || active === document.body || active === b || el.contains(active))) focus = landing();
+  D.early = null;
   const caret = active && active.dataset.fk === focus && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
-  const entries = chronological().reverse(), n = entries.length;
   if (!n) ensureDraft();
   const d = currentDraft(), gone = D.removed && D.removed.docId === S.docId;
-  el.replaceChildren(
-    h('header', { class: 'hs-dy-head' },
-      h('h2', { id: 'hsDyTitle' }, uiText('Diario')),
-      h('div', { class: 'hs-dy-head-tools' },
-        n ? btn(uiText('Leggi'), openReader, { id: 'hsDyRead', ui: 'docs', title: uiText('Rileggi le tracce dalla prima, una alla volta') }) : null,
-        n ? h('button', { type: 'button', class: 'hs-mini', id: 'hsDyPrint', title: uiText('Stampa o salva in PDF'), 'aria-label': uiText('Stampa o salva in PDF'), html: sicon('print'), onclick: printDiary }) : null,
-        h('button', { type: 'button', class: 'hs-mini', id: 'hsDyClose', title: uiText('Chiudi il diario'), 'aria-label': uiText('Chiudi il diario'), html: sicon('close'), onclick: () => closeDiary() })),
-      h('p', {}, uiText('Lascia una traccia di questo momento.'))),
+  el.replaceChildren(head,
     h('div', { class: 'hs-dy-body' },
       h('p', { class: 'hs-dy-msg ' + ((D.message && D.message.kind) || ''), id: 'hsDyMsg', role: D.message && D.message.kind === 'error' ? 'alert' : 'status' }, D.message ? D.message.text : ''),
       d && guided() && !d.editing ? modeRow(d) : null,
@@ -834,7 +861,8 @@ export function render(focus = null) {
 let shown = '';
 export function refreshDiary() {
   const p = S.project;
-  const now = p ? JSON.stringify([S.docId, D.open, S.view, !!S.recorder, S.asideTab, S.noteFocus, S.selected, S.resolved.brani.length, p.selectedTakes, p.takes.map(t => [t.id, t.name]), p.diary.map(e => [e.id, e.modifiedAt, (e.later || []).length])]) : '';
+  // Il progetto di un altro documento, o lo stesso riletto, arriva sempre dopo un'attesa: allora si ridisegna comunque.
+  const now = JSON.stringify([D.open, !!S.recorder].concat(ready() ? [S.docId, S.view, S.asideTab, S.noteFocus, S.selected, S.resolved.brani.length, p.selectedTakes, p.takes.map(t => [t.id, t.name]), p.diary.map(e => [e.id, e.modifiedAt, (e.later || []).length])] : []));
   if (now === shown) { refreshTools(); return; }
   shown = now;
   render();
@@ -847,10 +875,14 @@ function refreshTools() {
   quietly($('#hsDyFrom'), () => fromRow(d));
 }
 
+/** Aprendo il diario il cursore va nel foglio, o sul pulsante che ne apre uno nuovo. */
+const landing = () => (currentDraft() || !list().length ? 'text' : 'new');
 /** Apre il diario; con un soggetto, la bozza lo porta con sé (e nulla si salva da solo). */
 export function openDiary(kind = null, id = null) {
-  if (!S.project || S.recorder) return;
+  if (S.recorder) return;
   D.open = true;
+  // Il cassetto si apre e aspetta il progetto. Senza il soggetto: la vista può mostrare ancora il documento di prima.
+  if (!ready()) { D.early = core.docs.currentId; render(); return; }
   let at = null;
   if (kind) {
     D.message = null;
@@ -865,11 +897,11 @@ export function openDiary(kind = null, id = null) {
     const a = attach(d, kind, id);
     if (a && asks(d)) at = fieldKey(a, sheetOf(a).steps[0].key);
   }
-  render(at || (currentDraft() || !list().length ? 'text' : 'new'));
+  render(at || landing());
 }
 export function closeDiary({ focusBack = true } = {}) {
   if (D.rec) stopVoice();
-  D.open = false;
+  D.open = false; D.early = null;
   render();
   const b = $('#hsDiaryBtn'); if (focusBack && b) b.focus();
 }
@@ -981,7 +1013,7 @@ export function buildDiary() {
   const b = h('button', { type: 'button', class: 'icon-btn hs-diary-btn', id: 'hsDiaryBtn', 'aria-label': uiText('Diario'), 'aria-controls': 'hsDiary', 'aria-expanded': 'false', html: JOURNAL, onclick: () => (D.open ? closeDiary() : openDiary()) });
   const at = $('#hswOpenBtn');
   if (at) at.before(b);
-  const el = h('aside', { class: 'hs-diary', id: 'hsDiary', 'aria-labelledby': 'hsDyTitle', hidden: true });
+  const el = h('aside', { class: 'hs-diary', id: 'hsDiary', tabindex: '-1', 'aria-labelledby': 'hsDyTitle', hidden: true });
   el.addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeDiary(); return; }
     // Annulla, fuori dai campi: riguarda il diario (la traccia appena eliminata), non il testo del foglio.

@@ -5,7 +5,7 @@ import { uiText } from './i18n.js';
 // Le registrazioni originali non vengono mai modificate: volume, tagli e
 // dissolvenze si applicano nel montaggio.
 
-import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, latest } from './shared.js';
 import { cueSummary } from './score.js';
 import { notesOfBrano } from './notes.js';
 import { measureBuffer } from './post.js';
@@ -655,7 +655,7 @@ async function startRecording(b) {
   stopPlayback();
   stopTakeAudio();
   const prefs = recPrefs();
-  const consecutive = prefs.consecutive;
+  const consecutive = prefs.consecutive, project = S.project;
   S.recStarting = true;
   let mine = null;
   try {
@@ -668,6 +668,9 @@ async function startRecording(b) {
         throw Object.assign(new Error(uiText('la registrazione consecutiva non è disponibile in questo browser (') + (e.message || e) + uiText('): disattivala per registrare una take alla volta')), { name: 'CaptureError' });
       }
     } else rec = await A.startRecording(opts);
+    // Il microfono si apre dopo un po' (il browser può chiedere il permesso): se intanto il documento è cambiato, o
+    // è stato eliminato, questo brano non è di quello che si vede.
+    if (S.project !== project || core.docs.currentId !== project.docId) { rec.cancel(); return; }
     // La take appartiene a questo progetto e a questo brano anche se nel
     // frattempo si cambia documento.
     mine = S.recorder = { ...rec, pause: rec.pause, resume: rec.resume, get paused() { return rec.paused; }, mode: consecutive ? 'consecutive' : 'single', brano: b.id, letter: b.letter, hash: b.hash, text: b.text, project: S.project, counting: prefs.countdown ? 3 : 0, queue: Promise.resolve(), switching: false };
@@ -795,6 +798,8 @@ export async function stopRecording() {
   clearInterval(S.recTimer);
   S.recorder = null;
   HSW.setDirty(uiText('Registrazione'), false);
+  // Documento eliminato: la registrazione se ne va con lui, e il microfono si chiude.
+  if (store.isDeleted(rec.project.docId)) { rec.cancel(); return; }
   if (rec.counting) { rec.cancel(); if (S.recSession && S.recSession.project === rec.project && !S.recSession.items.length) S.recSession = null; renderIfVisible(rec.project); setStatus(uiText('Registrazione annullata durante il conto alla rovescia.'), '', rec.brano); return; }
   if (rec.mode === 'consecutive') {
     // L'ultima take va in coda alle altre; poi il riepilogo della sessione.
@@ -807,7 +812,7 @@ export async function stopRecording() {
     const s = S.recSession;
     if (s && s.project === rec.project) s.done = true;
     renderIfVisible(rec.project);
-    if (s) {
+    if (s && !store.isDeleted(rec.project.docId)) {
       const ok = s.items.filter(i => i.ok), bad = s.items.filter(i => !i.ok);
       const msg = uiText`Sessione conclusa: ${ok.length ? (ok.length === 1 ? uiText('una take salvata') : uiText`${ok.length} take salvate`) + ` (${ok.map(i => i.letter).join(', ')})` : uiText('nessuna take salvata')}` + (bad.length ? uiText`; non salvate: ${bad.map(i => `${i.letter} (${i.error})`).join(', ')}.` : '.');
       if (rec.project === S.project) setStatus(msg, bad.length ? 'warn' : 'ok', S.selected);
@@ -821,7 +826,7 @@ export async function stopRecording() {
   await saveTake(blob, { brano: rec.brano, hash: rec.hash, text: rec.text, source: 'microfono', mime: rec.mime, name: '', project: rec.project, input: rec.settings });
 }
 /** Ridisegna solo se la vista mostra ancora il progetto a cui si riferisce l'operazione. */
-const renderIfVisible = (project = S.project) => { if (S.view === 'registrazione' && S.project && S.project === project) renderRecord(); };
+const renderIfVisible = (project = S.project) => { if (S.view === 'registrazione' && S.project && S.project.docId === project.docId) renderRecord(); }; // anche se intanto il progetto è stato riletto
 
 export async function importTakeFile(file) {
   const b = S.resolved.brani.find(x => x.id === S.importFor) || S.resolved.brani.find(x => x.id === S.selected);
@@ -837,6 +842,7 @@ const mimeFromName = n => ({ wav: 'audio/wav', wave: 'audio/wav', mp3: 'audio/mp
  * Salva una take: conferma solo a scrittura avvenuta; in caso d'errore offre
  * il file. Con quiet (registrazione consecutiva) non tocca lo stato visibile:
  * restituisce { take, duration } oppure { error, blob } e lo mostra chi chiama.
+ * Se intanto il documento è stato eliminato non salva e non dice nulla: la voce andava eliminata con lui.
  */
 async function saveTake(blob, { brano, hash, text, source, mime, name, project = S.project, input = null, quiet = false }) {
   if (!quiet) setStatus(uiText('Salvataggio della take…'), '', brano);
@@ -853,16 +859,20 @@ async function saveTake(blob, { brano, hash, text, source, mime, name, project =
   const an = analyzeTake(Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)), buffer.sampleRate);
   let lufs = null;
   try { lufs = +(await measureBuffer(buffer)).lufs.toFixed(2); if (!Number.isFinite(lufs)) lufs = null; } catch (e) { lufs = null; }
+  const gone = () => store.isDeleted(project.docId), dropped = { error: uiText('il documento è stato eliminato'), blob: null };
+  if (gone()) return dropped;
   const audioId = M.uid('a');
   const take = { id: M.uid('t'), brano, audio: audioId, duration: buffer.duration, created: Date.now(), textHash: hash, textSnapshot: text, source, gain: 1, name: source === 'file' ? name : '', level: { peak: +lv.peak.toFixed(4), rms: +lv.rms.toFixed(4) }, lufs,
     analysis: { lead: an.lead, trail: an.trail, floorDb: an.floorDb, empty: an.empty }, ...(input ? { input } : {}) };
   try {
     await HSW.trackSave(uiText('Registrazioni'), (async () => {
     await store.putAudio({ id: audioId, docId: project.docId, blob, mime: (blob.type || mime || '').split(';')[0] || mime, duration: buffer.duration, name, kind: 'take', created: take.created });
+    project = await latest(project); // leggendo il file si può aver lasciato il documento, ed esserci tornati
     project.takes.push(take);
     if (!project.selectedTakes[brano]) project.selectedTakes[brano] = take.id;
-    await store.putProject(project);
+    if (!gone()) await store.putProject(project);
     })());
+    if (gone()) return dropped;
     store.requestPersistence();
   } catch (e) {
     project.takes = project.takes.filter(t => t.id !== take.id);

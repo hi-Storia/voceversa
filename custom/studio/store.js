@@ -51,15 +51,26 @@ function tx(store, mode, fn, extra = []) {
   }));
 }
 
+// Documenti eliminati. Un salvataggio può arrivare quando il suo documento non c'è più: era in coda, la voce si
+// stava ancora leggendo, si stava registrando. Scriverlo rimetterebbe nel browser un progetto o una voce che
+// nessuno vede: da qui in poi si rifiuta. Quelli chiesti prima passano, e deleteProject li cancella: IndexedDB
+// esegue le scritture nell'ordine in cui sono state chieste.
+const deleted = new Set();
+export const isDeleted = docId => deleted.has(docId);
+export const markDeleted = docId => { deleted.add(docId); };
+/** Il documento si apre, quindi c'è: un backup può riportarne uno eliminato con lo stesso identificativo. */
+export const reopened = docId => { deleted.delete(docId); };
+const unlessDeleted = (docId, write) => (isDeleted(docId) ? Promise.reject(new Error(uiText('il documento è stato eliminato'))) : write());
+
 export const getProject = docId => tx('projects', 'readonly', s => s.get(docId));
 // Anche durante Annulla la traccia e i suoi allegati devono tornare insieme.
-export const putProject = (project, files = []) => tx('projects', 'readwrite', s => {
+export const putProject = (project, files = []) => unlessDeleted(project.docId, () => tx('projects', 'readwrite', s => {
   for (const file of files) s.transaction.objectStore('audio').put(file);
   return s.put({ ...project, modified: Date.now() });
-}, files.length ? ['audio'] : []);
+}, files.length ? ['audio'] : []));
 export const listProjects = () => tx('projects', 'readonly', s => s.getAll());
 export const getAudio = id => tx('audio', 'readonly', s => s.get(id));
-export const putAudio = rec => tx('audio', 'readwrite', s => s.put(rec));
+export const putAudio = rec => unlessDeleted(rec.docId, () => tx('audio', 'readwrite', s => s.put(rec)));
 export const listAudio = () => tx('audio', 'readonly', s => s.getAll());
 export const deleteAudio = id => tx('audio', 'readwrite', s => s.delete(id));
 
@@ -89,6 +100,7 @@ export function pruneDiary(docId) {
 }
 
 export async function deleteProject(docId) {
+  markDeleted(docId); // subito, prima di ogni attesa
   const audio = await tx('audio', 'readonly', s => s.index('docId').getAllKeys(docId));
   await open().then(db => new Promise((resolve, reject) => {
     const t = db.transaction(['projects', 'audio'], 'readwrite');
@@ -133,8 +145,10 @@ export const purgeAudio = (docId, ids) => open().then(db => new Promise((resolve
 
 export async function clearAll() {
   await open().then(db => new Promise((resolve, reject) => {
-    const t = db.transaction(['projects', 'audio'], 'readwrite');
-    t.objectStore('projects').clear(); t.objectStore('audio').clear();
+    const t = db.transaction(['projects', 'audio'], 'readwrite'), projects = t.objectStore('projects');
+    // Anche i documenti già lasciati: una loro voce può essere ancora in lettura.
+    projects.getAllKeys().onsuccess = e => e.target.result.forEach(markDeleted);
+    projects.clear(); t.objectStore('audio').clear();
     t.oncomplete = resolve; t.onerror = () => reject(t.error);
   }));
 }

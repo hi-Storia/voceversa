@@ -10,7 +10,7 @@ import { uiText } from './i18n.js';
 // I crediti accompagnano il file audio (metadati e file .txt), non solo il
 // progetto: necessari per le licenze CC BY e CC BY-SA.
 
-import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, compose, loadBuffers, download, allSamples, sampleById, HSW } from './shared.js';
+import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, compose, loadBuffers, download, allSamples, sampleById, HSW, ready } from './shared.js';
 import { measure } from './loudness.js';
 import { NATURE, licenseText, missingInfo, PROVENANCE, openLibrary } from './library.js';
 import { ensureNormalization, measureBuffer, fmtLufs, fmtTp } from './post.js';
@@ -164,13 +164,14 @@ export function downmix(buffer) {
  * l'esportazione si ferma con { needsDecision } e una proposta.
  */
 export async function exportComposition(profile, { title, withCredits = true, force = false, onStatus } = {}) {
-  const P = PROFILES[profile];
+  const P = PROFILES[profile], project = S.project;
   let tl = await ensureNormalization(onStatus);
   onStatus && onStatus(uiText`Preparo ${P.label}…`);
   const buffers = await loadBuffers(tl);
   let rendered = await A.render(tl, buffers);
   if (P.channels === 1) rendered = downmix(rendered);
   const m = await measureBuffer(rendered);
+  if (S.project !== project) throw new Error(uiText('hai lasciato il documento prima che fosse pronta')); // l'audio può essere dell'altro
   if (m.truePeakDb > 0 && !force) {
     const reduce = Math.ceil((m.truePeakDb + 1) * 10) / 10;
     return { needsDecision: true, truePeakDb: m.truePeakDb, reduce };
@@ -209,7 +210,10 @@ function materialsNotice(tl) {
       lostClips.length ? h('li', {}, uiText`${lostClips.length === 1 ? uiText('1 suono aggiunto a mano') : lostClips.length + uiText(' suoni aggiunti a mano')} senza materiale (da un archivio di allora, non si sentiranno; si recuperano dalla scheda Composizione): ${list(lostClips, f => `«${f.label || f.missingSound}»`)}.`) : null));
 }
 
+/** Finché il progetto non arriva, brani e voci in memoria sono del documento di prima: il file ne avrebbe l'audio, con il titolo di quello che si vede. */
+export const notYet = uiText('Il progetto di questo documento sta arrivando: riprova fra un momento');
 export function openExportDialog({ change, setStatus, profile: initial = null }) {
+  if (!ready()) { core.notify('info', notYet); return; }
   closeExportDialog();
   const doc = core.docs.current;
   const muted = M.TRACKS.filter(t => M.trackGain(S.project.mix, t) === 0);
@@ -255,6 +259,7 @@ export function openExportDialog({ change, setStatus, profile: initial = null })
     } catch (e) {
       status.className = 'hs-status error';
       status.textContent = uiText('Esportazione non riuscita: ') + e.message;
+      if (!dlg.isConnected) core.notify('error', status.textContent); // la finestra si è già chiusa
     } finally { go.disabled = false; }
   };
   go.addEventListener('click', () => run());
