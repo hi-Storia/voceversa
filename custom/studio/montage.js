@@ -11,13 +11,13 @@ import { uiText } from './i18n.js';
 // Forme d'onda: picchi min/max calcolati una volta per sorgente e disegnati
 // su <canvas> (vedi docs/studio/SVILUPPO.md per il confronto con wavesurfer.js).
 
-import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, download, TRACK_LABEL, CUE_COLOR, blankGuide } from './shared.js';
+import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, download, TRACK_LABEL, CUE_COLOR, blankGuide, ready, here, tooLate } from './shared.js';
 import { openLibrary, importUserSample, FUNCTION_HINT, licenseText, missingInfo, ask, recoverCheck, storeRecovered } from './library.js';
 import { openCredits } from './export.js';
 import { postPanel, activeTreatments, ensureNormalization, ensureTakeLoudness, measureBuffer, fmtLufs, fmtTp } from './post.js';
 import { openExportDialog } from './export.js';
 import { pointContext, selectBrano } from './score.js';
-import { envActive, envOverlay, envButton, envDoneButton, envNotes, envRows, envKey, exitEnv, enterEnv, adaptListenClip } from './envelope.js';
+import { envActive, envOverlay, envButton, envDoneButton, envNotes, envRows, envKey, exitEnv, enterEnv, adaptListenClip, hideInfo } from './envelope.js';
 import { dropdown, menuItem, closeMenus } from './menu.js';
 
 const MIN_PPS = 6, MAX_PPS = 400;
@@ -172,6 +172,7 @@ function applyStep(now, from, to) {
  * manca qualcuna, si fa per quelle che ci sono e resta per le altre.
  */
 function travel(steps, back) {
+  if (!ready()) return;
   const now = JSON.parse(snapshot());
   let skipped = false;
   for (let i = steps.length - 1; i >= 0; i--) {
@@ -191,8 +192,9 @@ function travel(steps, back) {
 }
 export const undo = () => travel(S.montage.undo, S.montage.redo);
 export const redo = () => travel(S.montage.redo, S.montage.undo);
-/** Esegue una modifica di montaggio registrandola per annulla/ripeti. */
+/** Esegue una modifica di montaggio registrandola per annulla/ripeti. Non mentre un altro documento aspetta il suo progetto (ready). */
 export function change(fn, { redraw = true } = {}) {
+  if (!ready()) return;
   const before = snapshot();
   fn();
   const after = snapshot();
@@ -203,7 +205,8 @@ export function change(fn, { redraw = true } = {}) {
   persist();
   if (redraw) { compose(); renderMix(); }
 }
-export function resetMontageHistory() { S.montage.undo = []; S.montage.redo = []; S.montage.selected = null; }
+/** Un altro documento: niente da annullare, e niente etichette di un trascinamento che il cambio ha interrotto. */
+export function resetMontageHistory() { S.montage.undo = []; S.montage.redo = []; S.montage.selected = null; hideDragInfo(); hideInfo(); hideGuide(); }
 
 export const editOf = id => S.project.edits[id] || {};
 export function setEdit(id, patch) {
@@ -872,13 +875,15 @@ function chooseSound(cueId, kind, how) {
   const category = kind === 'ambiente' ? 'ambiente' : 'effetto';
   // La funzione è già decisa dall'indicazione: si può scegliere qualsiasi suono, anche consigliato per l'altra funzione.
   if (how === 'library') return openLibrary({ category, mode: 'pick', cueLabel: cue.note || '', pickLabel: uiText('Usa questo suono'), onPick: s => completeCue(cueId, s.id, s.title) });
-  const input = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.flac,.m4a,.webm', hidden: true });
+  const input = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.flac,.m4a,.webm', hidden: true }), still = here();
   input.addEventListener('change', async () => {
     const f = input.files[0]; input.remove();
     if (!f) return;
+    if (!still()) { tooLate(f); return; }
     setMixStatus(uiText`Importazione di «${f.name}»…`, 'busy');
     try {
       const r = await importUserSample(f, category);
+      if (!still()) return; // il suono è nella Biblioteca; l'indicazione era di un documento lasciato
       if (!r) { setMixStatus(uiText('Importazione annullata: il suono resta da reperire.')); return; }
       const s = hooks.sampleById(r.id);
       completeCue(cueId, r.id, s ? s.title : f.name);
@@ -1399,7 +1404,7 @@ async function syncToPlayhead(c) {
         text: [h('p', {}, uiText`La testina è a ${fmtTime(at)}, ${sComma(off)} s ${before ? uiText('prima dell’inizio') : uiText('dopo la fine')} della voce del brano ${letter} (${fmtTime(voice.start)} – ${fmtTime(end)}).`),
           h('p', {}, uiText`L'effetto «${c.label}» comincerebbe lì, fuori dalla voce. Resterebbe legato al brano ${letter}, alla stessa distanza, anche se il brano si sposta.`),
           h('p', {}, uiText('Per sincronizzarlo con una parola, ascolta il brano e fermati su quella parola.'))],
-        ok: uiText('Sincronizza lì'), cancel: uiText('Annulla') });
+        ok: uiText('Sincronizza lì'), cancel: uiText('Annulla'), ofDoc: true });
       if (!ok) { setMixStatus(uiText('Sincronizzazione annullata: l’effetto resta dov’era.')); return; }
     }
   }
@@ -1441,13 +1446,15 @@ function missingPanel() {
 
 /** Sceglie un file e, se è lo stesso del materiale perduto, propone di rimettere clip e indicazioni. */
 function recoverMaterial(m) {
-  const input = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.flac,.m4a,.webm', hidden: true });
+  const input = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.flac,.m4a,.webm', hidden: true }), still = here();
   input.addEventListener('change', async () => {
     const file = input.files[0]; input.remove();
     if (!file) return;
+    if (!still()) { tooLate(file); return; }
     setMixStatus(uiText`Verifica di «${file.name}»…`, 'busy');
     let res;
     try { res = await recoverCheck(file, m); } catch (e) { setMixStatus(uiText`Impossibile leggere «${file.name}»: ${e.message}`, 'error'); return; }
+    if (!still()) return;
     if (!res.match) {
       setMixStatus(uiText`«${file.name}» non è il file originale di «${m.title}»: il contenuto è diverso (impronta). Nessuna associazione è stata fatta.`, 'error');
       return;
@@ -1462,10 +1469,11 @@ function recoverMaterial(m) {
       h('p', {}, uiText`Il contenuto di «${file.name}» è identico a quello del file originale. Vuoi ripristinare ${what}?`),
       taken.length ? h('p', {}, uiText`${taken.length === 1 ? uiText("Un'indicazione è già stata completata") : taken.length + uiText(' indicazioni sono già state completate')} con un altro suono: ${taken.length === 1 ? uiText('resta') : uiText('restano')} com'è.`) : null,
       h('p', {}, res.existing ? uiText`Questo suono è già nella tua Biblioteca come «${res.existing.title}»: verrà usato quello, senza copie.` : uiText('Il file verrà aggiunto ai tuoi suoni nella Biblioteca.'))
-    ].filter(Boolean), ok: uiText('Ripristina'), cancel: uiText('Annulla') });
+    ].filter(Boolean), ok: uiText('Ripristina'), cancel: uiText('Annulla'), ofDoc: true });
     if (!ok) { setMixStatus(uiText('Recupero annullato: nulla è stato cambiato.')); return; }
     let id;
     try { id = res.existing ? res.existing.id : await storeRecovered(file, m, res.sha); } catch (e) { setMixStatus(uiText`Impossibile recuperare «${m.title}»: ${e.message}`, 'error'); return; }
+    if (!still()) return;
     const src = 'sample:' + id;
     const back = [];
     change(() => {
@@ -1835,6 +1843,7 @@ export function onMontageKey(e) {
     if (k === 'y' || (k === 'z' && e.shiftKey)) redo(); else undo();
     return true;
   }
+  if (!ready()) return false; // le clip sono ancora quelle del documento di prima
   // Volume nel tempo: Esc esce dalla modalità, Canc elimina il punto (mai la clip), le frecce regolano il punto.
   if (envKey(e)) return true;
   if (inField || e.ctrlKey || e.metaKey) return false;

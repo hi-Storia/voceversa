@@ -236,6 +236,84 @@ test('da Registrazione a un documento illeggibile: niente di quello lasciato; Re
   expect((await studioState(page)).project.takes).toEqual(before[PIAZZA].takes);
 });
 
+/** Partitura, Appunti, Registrazione e Montaggio dicono che si sta aspettando, o no (cambio-documento.spec.mjs). */
+const still = (page, yes) => expect(page.locator('#hsScore[aria-busy=true], #hsNotes[aria-busy=true], #hsRecord[aria-busy=true], #hsMix[aria-busy=true]')).toHaveCount(yes ? 4 : 0);
+/** Si prova a togliere un brano mentre la Partitura è ferma: con il mouse, poi azionando uno dopo l'altro gli stessi comandi. */
+async function tryRemove(page) {
+  await brani(page).nth(1).locator('.hs-brano-menu-btn').click();
+  for (const s of ['#hsBranoMenu [data-brano-op=remove]', '#hsRemoveDlg input[value=delete]', '#hsRemoveGo']) await page.locator(s).evaluateAll(all => all.forEach(e => e.click()));
+  await expect(page.locator('#hsBranoMenu, #hsRemoveDlg')).toHaveCount(0);
+}
+
+test('la lettura dell’altro documento non riesce e si ripete: intanto il progetto di prima è fermo, che poi si legga o no', async ({ page }) => {
+  await start(page);
+  const before = await stored(page);
+  // Due letture vanno a vuoto, la terza riesce (e aspetta il test).
+  await hold(page, 'project');
+  await spoil(page, PORTO, 2);
+  await choose(page, PORTO, 'La sera scendeva');
+  for (const n of [1, 2]) {
+    await expect.poll(() => failed(page)).toBeGreaterThanOrEqual(n);
+    await tryRemove(page);
+  }
+  await expect.poll(() => held(page, 'project')).toBeGreaterThan(0);
+  await still(page, true);
+  await tryRemove(page);
+  await release(page, 'project');
+  await projectLoaded(page);
+  await still(page, false);
+  await expect(brani(page)).toHaveCount(4);
+  await saved(page);
+  expect(await stored(page)).toEqual(before);
+
+  // Non riesce nessuna: alla fine c'è solo l'avviso, e «Riprova» si può premere.
+  await spoil(page, PIAZZA);
+  await choose(page, PIAZZA, 'Era una mattina');
+  await unreadable(page);
+  await still(page, false);
+  await heal(page);
+  await retry(page).click();
+  await projectLoaded(page);
+  await expect(brani(page)).toHaveCount(3);
+
+  // Mentre si riprova si va altrove: l'avviso di quello che non si leggeva non compare più.
+  const said = (await errors(page)).length;
+  await spoil(page, PORTO);
+  await choose(page, PORTO, 'La sera scendeva');
+  await expect.poll(() => failed(page)).toBeGreaterThan(0);
+  await choose(page, BENVENUTO, 'scrivi un testo');
+  await projectLoaded(page);
+  await still(page, false);
+  await expect.poll(() => failed(page)).toBeGreaterThanOrEqual(3); // le prove dell'altro sono finite
+  await page.waitForTimeout(300);
+  await expect(box(page)).toHaveCount(0);
+  expect((await errors(page)).length).toBe(said);
+  await saved(page);
+  expect(await stored(page)).toEqual(before);
+});
+
+test('progetto salvato da una versione più recente: non se ne vede un altro al suo posto, e resta com’è', async ({ page }) => {
+  await start(page);
+  await page.evaluate(t => new Promise(ok => {
+    const r = indexedDB.open('hi-storia-studio');
+    r.onsuccess = () => {
+      const x = r.result.transaction('projects', 'readwrite'), s = x.objectStore('projects'), { id } = JSON.parse(localStorage.getItem('tw-docs')).docs.find(d => d.title.startsWith(t));
+      s.get(id).onsuccess = e => s.put({ ...e.target.result, format: 99 });
+      x.oncomplete = () => { r.result.close(); ok(); };
+    };
+  }), PORTO);
+  const before = await stored(page);
+  await choose(page, PORTO, 'La sera scendeva');
+  await unreadable(page);
+  await type(page, 'La sera scendeva', ' piano');
+  await saved(page);
+  await selectDocByTitle(page, PIAZZA);
+  await expect(brani(page)).toHaveCount(3);
+  await still(page, false);
+  await saved(page);
+  expect(await stored(page)).toEqual(before);
+});
+
 test('documento illeggibile eliminato: se ne va con il suo progetto, e l’altro si apre', async ({ page }) => {
   await start(page);
   await spoil(page, PIAZZA);

@@ -14,6 +14,8 @@ import { uiText } from './i18n.js';
 //   later?, modifiedAt? }], campo aggiunto al formato 4: un progetto senza diario
 // resta com'era. Regole:
 //   - si salva solo con «Salva nel diario»; una bozza resta, anche a cassetto chiuso;
+//   - correggendo una traccia, la sua foto e la sua nota a voce vengono con la bozza: finché c'è lei non si
+//     cancellano, nemmeno se la traccia si elimina (draftFiles), e non si salva una traccia senza i suoi file;
 //   - gli allegati sono una COPIA di ciò che si vedeva: la traccia resta leggibile
 //     se l'appunto cambia o la take viene eliminata. Le take sono citate con il
 //     loro id (quello dell'audio cambia riaprendo un archivio);
@@ -108,6 +110,8 @@ function dropDraft(d) {
  * il documento tornasse, ma non è più «da salvare»: non si potrebbe raggiungere.
  */
 const reachable = x => core.docs.docs.some(d => d.id === x.docId);
+/** Foto e nota a voce già scritte in questo browser che la bozza di un documento usa: chi fa pulizia le lascia stare. */
+export const draftFiles = docId => { const d = D.drafts.get(docId); return d ? [d.image, d.audio].filter(m => m && m.id).map(m => m.id) : []; };
 /** È ancora la bozza del suo documento? Mentre qualcosa si preparava può essere stata buttata via. */
 const current = d => D.drafts.get(d.docId) === d;
 /**
@@ -368,9 +372,10 @@ function waveSvg(wave) {
 
 // ------------------------------------------------------------------ ascolto
 const takeNow = id => (S.project.takes || []).find(t => t.id === id) || null;
-async function fileUrl(id) {
+/** blob: il file, se la bozza ce l'ha con sé (editEntry). */
+async function fileUrl(id, blob = null) {
   if (!D.urls.has(id)) {
-    const r = await store.getAudio(id);
+    const r = blob ? { blob } : await store.getAudio(id);
     if (!r || !r.blob) return null;
     if (!D.urls.has(id)) D.urls.set(id, URL.createObjectURL(r.blob));
   }
@@ -473,15 +478,15 @@ function addAuthor(d) {
 }
 /**
  * Scrive il progetto con la modifica al diario. Riuscito solo a scrittura confermata:
- * progetto e allegati sono nella stessa transazione, anche quando si annulla.
+ * progetto e allegati sono nella stessa transazione, anche quando si annulla. needs: file già scritti, che devono esserci.
  */
-async function commit(change, files = [], project = S.project) {
+async function commit(change, files = [], project = S.project, needs = []) {
   const before = (project.diary || []).slice(), virtual = project._virtual;
   await HSW.trackSave(SAVE, (async () => {
     try {
       project.diary = change(before.slice());
       delete project._virtual; // un documento con il solo diario ha qualcosa da conservare
-      await store.putProject(project, files);
+      await store.putProject(project, files, needs);
     } catch (e) {
       project.diary = before;
       if (virtual) project._virtual = true;
@@ -499,7 +504,7 @@ async function save() {
   if (!canSave(d) && !d.coming) { say('error', nothing, 'text'); return; }
   d.saving = true; d.failed = ''; D.message = null;
   render();
-  const mine = S.project, now = new Date().toISOString(), files = [], media = {};
+  const mine = S.project, now = new Date().toISOString(), files = [], needs = [], media = {};
   let id = null, error = '';
   try {
     await d.pending;
@@ -514,9 +519,10 @@ async function save() {
     for (const [k, kind] of [['image', 'diario-immagine'], ['audio', 'diario-audio']]) {
       const m = d[k];
       if (!m) continue;
-      if (m.id) { media[k] = strip(m); continue; }
-      const fid = M.uid('d');
-      files.push({ id: fid, docId: project.docId, blob: m.blob, mime: m.mime, duration: m.duration || 0, name: '', kind, created: Date.now() });
+      const fid = m.id || M.uid('d');
+      // Anche quello di una traccia corretta: di solito c'è già, e non si riscrive; se intanto è stato cancellato torna.
+      if (m.blob) files.push({ id: fid, docId: project.docId, blob: m.blob, mime: m.mime, duration: m.duration || 0, name: '', kind, created: Date.now() });
+      else needs.push(fid);
       media[k] = strip({ ...m, id: fid });
     }
     const old = d.editing && (project.diary || []).find(e => e.id === d.editing);
@@ -530,12 +536,16 @@ async function save() {
     }
     const entry = { ...keep, id, createdAt: old ? old.createdAt : now, ...(old ? { modifiedAt: now } : {}), authors: [...d.authors], text: d.text.trim(), ...media,
       ...(copies.length ? { attachments: copies } : {}) };
-    await commit(entries => (old ? entries.map(e => (e.id === id ? entry : e)) : [...entries, entry]), files, project);
+    await commit(entries => (old ? entries.map(e => (e.id === id ? entry : e)) : [...entries, entry]), files, project, needs);
     // I file sostituiti si cancellano lasciando il documento; se lo si è già lasciato, alla prossima apertura (pruneDiary).
     if (old) for (const k of ['image', 'audio']) if (old[k] && (!media[k] || media[k].id !== old[k].id)) (project.pendingAudioDelete = project.pendingAudioDelete || []).push(old[k].id);
     dropDraft(d);
     D.fresh = id;
-  } catch (e) { error = uiText`La traccia NON è stata salvata (${e.message || e.name}). È ancora qui: riprova.`; }
+  } catch (e) {
+    error = !e.missing ? uiText`La traccia NON è stata salvata (${e.message || e.name}). È ancora qui: riprova.`
+      : media.image && media.image.id === e.missing ? uiText('La traccia NON è stata salvata: l’immagine non è più in questo browser. Toglila o cambiala, poi salva di nuovo.')
+        : uiText('La traccia NON è stata salvata: la nota a voce non è più in questo browser. Toglila, poi salva di nuovo.');
+  }
   d.saving = false;
   finish(d.docId, error, error ? 'text' : 'entry-' + id, { kind: 'ok', text: uiText('Traccia salvata nel diario.') });
 }
@@ -544,6 +554,8 @@ function editEntry(e) {
   if (isDirty(cur)) { say('', uiText('Prima salva o annulla la bozza in corso') + '.', D.rec ? 'voice-stop' : 'text'); return; }
   const d = { ...newDraft(), editing: e.id, free: !(e.attachments || []).some(answered), text: e.text || '', authors: [...(e.authors || [])], image: e.image ? { ...e.image } : null, audio: e.audio ? { ...e.audio } : null, attachments: JSON.parse(JSON.stringify(e.attachments || [])) };
   d.base = draftKey(d);
+  // Con la bozza vengono anche i file, non solo il loro nome: mentre la si corregge la traccia può essere eliminata, pure in un'altra scheda.
+  d.pending = Promise.all([d.image, d.audio].filter(Boolean).map(m => store.getAudio(m.id).then(r => { if (r) m.blob = r.blob; }).catch(() => {})));
   if (cur) dropDraft(cur);
   D.drafts.set(S.docId, d);
   D.message = null;
@@ -565,10 +577,11 @@ async function removeEntry(e) {
     // i Blob della sola traccia annullabile finché si resta nel documento.
     const files = await Promise.all([e.image, e.audio].filter(m => m?.id).map(m => store.getAudio(m.id)));
     if (S.project !== project) return;
+    // Prima di scrivere, così l'elenco si salva con la traccia tolta: se una bozza usa ancora i file, si cancellano dopo di lei.
+    for (const m of [e.image, e.audio]) if (m && m.id) S.pendingAudioDelete.push(m.id);
     await commit(entries => entries.filter(x => x.id !== e.id));
     if (S.project !== project) return;
     D.removed = { docId: S.docId, entry: e, index, files: files.filter(f => f && f.docId === project.docId) };
-    for (const m of [e.image, e.audio]) if (m && m.id) S.pendingAudioDelete.push(m.id);
     D.later.delete(laterKey(e.id));
   } catch (err) { error = uiText`Eliminazione non riuscita: ${err.message || err}`; }
   finish(project.docId, error, 'undo');
@@ -724,14 +737,14 @@ function mediaView(e) {
     const img = h('img', { class: 'hs-dy-img', alt: uiText('Immagine della traccia'), width: e.image.width, height: e.image.height });
     out.push(img);
     if (e.image.url) img.src = e.image.url;
-    else fileUrl(e.image.id).then(u => { if (u) img.src = u; else img.replaceWith(h('p', { class: 'hs-hint' }, uiText('L’immagine non è in questo browser.'))); }).catch(() => {});
+    else fileUrl(e.image.id, e.image.blob).then(u => { if (u) img.src = u; else img.replaceWith(h('p', { class: 'hs-hint' }, uiText('L’immagine non è in questo browser.'))); }).catch(() => {});
   }
   if (e.audio) {
     const au = h('audio', { controls: true, preload: 'none', 'aria-label': uiText`Nota a voce, ${clock(e.audio.duration)}` });
     au.addEventListener('play', () => { stopPlayer(); for (const x of document.querySelectorAll('#hsDiary audio, #hsDiaryReader audio')) if (x !== au) x.pause(); });
     out.push(h('div', { class: 'hs-dy-voice' }, au, h('span', {}, clock(e.audio.duration))));
     if (e.audio.url) au.src = e.audio.url;
-    else fileUrl(e.audio.id).then(u => { if (u) au.src = u; else au.replaceWith(h('p', { class: 'hs-hint' }, uiText('La nota a voce non è in questo browser.'))); }).catch(() => {});
+    else fileUrl(e.audio.id, e.audio.blob).then(u => { if (u) au.src = u; else au.replaceWith(h('p', { class: 'hs-hint' }, uiText('La nota a voce non è in questo browser.'))); }).catch(() => {});
   }
   return out;
 }

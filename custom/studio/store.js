@@ -91,13 +91,17 @@ export async function getProject(docId) {
 }
 // Anche durante Annulla la traccia e i suoi allegati devono tornare insieme, e un archivio aperto porta i suoi suoni con
 // il progetto che li cita. Un file che c'è già non si riscrive: un suono può essere della Biblioteca o di un altro documento.
-export const putProject = (project, files = []) => unlessDeleted(project.docId, () => tx('projects', 'readwrite', s => {
-  for (const file of files) {
-    const audio = s.transaction.objectStore('audio');
-    audio.getKey(file.id).onsuccess = e => { if (!e.target.result) audio.put(file); };
-  }
-  return s.put({ ...project, modified: Date.now() });
-}, files.length ? ['audio'] : []));
+// needs: file che dovrebbero già esserci. Se ne manca uno non si scrive niente, e l'errore dice quale (missing).
+export const putProject = (project, files = [], needs = []) => unlessDeleted(project.docId, () => {
+  let missing = null;
+  return tx('projects', 'readwrite', s => {
+    const audio = () => s.transaction.objectStore('audio');
+    for (const file of files) audio().getKey(file.id).onsuccess = e => { if (!e.target.result) audio().put(file); };
+    for (const id of needs) audio().getKey(id).onsuccess = e => { if (!e.target.result) { missing = id; s.transaction.abort(); } };
+    return s.put({ ...project, modified: Date.now() });
+  }, files.length || needs.length ? ['audio'] : [])
+    .catch(e => { throw missing ? Object.assign(new Error(uiText('un file non è più in questo browser')), { missing }) : e; });
+});
 export const listProjects = () => tx('projects', 'readonly', s => s.getAll());
 export const getAudio = id => tx('audio', 'readonly', s => s.get(id));
 export const putAudio = rec => unlessDeleted(rec.docId, () => tx('audio', 'readwrite', s => s.put(rec)));
@@ -108,16 +112,16 @@ export const deleteAudio = id => tx('audio', 'readwrite', s => s.delete(id));
  * Immagini e note a voce del diario che nessuna traccia cita più (traccia eliminata, poi pagina
  * chiusa prima di lasciare il documento): chi le ha eliminate non deve ritrovarsele nel browser.
  * Solo i file del diario di questo documento; quelli appena scritti si lasciano, un'altra scheda
- * potrebbe non aver ancora salvato la traccia che li cita.
+ * potrebbe non aver ancora salvato la traccia che li cita. inUse: quelli di una bozza non ancora salvata.
  */
-export function pruneDiary(docId) {
+export function pruneDiary(docId, inUse = []) {
   // Se un'altra scheda può ancora annullare, si rimanda alla prossima apertura.
   // Rileggere nella stessa transazione evita di cancellare un allegato appena ripristinato.
   const prune = () => tx('projects', 'readwrite', projects => {
     const audio = projects.transaction.objectStore('audio');
     projects.get(docId).onsuccess = ({ target: { result: p } }) => {
       if (!p) return;
-      const keep = new Set((p.diary || []).flatMap(e => [e.image?.id, e.audio?.id]));
+      const keep = new Set([...inUse, ...(p.diary || []).flatMap(e => [e.image?.id, e.audio?.id])]);
       audio.index('docId').openCursor(docId).onsuccess = e => {
         const c = e.target.result;
         if (!c) return;

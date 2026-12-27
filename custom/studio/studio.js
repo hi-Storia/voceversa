@@ -8,14 +8,14 @@ import { uiText } from './i18n.js';
 // · diary (diario di lavoro).
 
 import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, savesOf, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
-import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey } from './score.js';
+import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey, closeScoreDialogs } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, setAsideTab } from './notes.js';
 import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
 import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
 import { openExportDialog, closeExportDialog, openCredits, notReady } from './export.js';
 import { loadUserSamples, closeLibrary, ask } from './library.js';
 import { exportProject, readProject, exportCollection, inspectArchive, EXTENSION } from './archive.js';
-import { buildDiary, refreshDiary as renderDiary, leaveDiaryDoc, stopVoice, quiet as diaryQuiet, diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryDirty, diaryCount, diaryLabel } from './diary.js';
+import { buildDiary, refreshDiary as renderDiary, leaveDiaryDoc, stopVoice, quiet as diaryQuiet, diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryDirty, diaryCount, diaryLabel, draftFiles } from './diary.js';
 
 Object.assign(hooks, { renderNotes, drawNotes, followNotes, updateStatusInfo, refresh, reload: () => loadDocProject(), setView, renderScore, drawMargin, sampleById, allSamples, createDemo, openScore, exportProjectFile, printScore, openCredits, onSamplesChanged,
   diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryQuiet, renderDiary, chooseTake });
@@ -52,10 +52,12 @@ async function releaseAudio({ keepRecording = false } = {}) {
 /**
  * Cancella davvero l'audio delle eliminazioni in sospeso di un progetto (S.pendingAudioDelete): si
  * chiama quando non si possono più annullare. Decide il progetto salvato, quindi prima la coda dei
- * salvataggi; se qualcosa non riesce l'elenco resta, e si riprova alla prossima apertura.
+ * salvataggi; se qualcosa non riesce l'elenco resta, e si riprova alla prossima apertura. Nell'elenco restano
+ * anche i file di una bozza del Diario: quando la si salva o la si butta via, si decide la volta dopo.
  */
 function completeDeletions(p) {
-  const ids = [...((p && p.pendingAudioDelete) || [])];
+  const inUse = p ? draftFiles(p.docId) : [];
+  const ids = ((p && p.pendingAudioDelete) || []).filter(id => !inUse.includes(id));
   if (!ids.length) return;
   for (const id of ids) A.forgetBuffer('audio:' + id);
   store.whenClosed(p.docId, async () => { await flushSaves(); await store.purgeAudio(p.docId, ids); })
@@ -91,10 +93,16 @@ async function loadDocProject() {
   if (S.opening) S.opening.unread = false; // non si era letto: si riprova
   leaveDiaryDoc(); renderDiary(); // e il Diario del documento lasciato non è più lì, né da leggere né da correggere
   closeExportDialog(); // il titolo era il suo, l'audio sarebbe dell'altro
+  closeScoreDialogs(); // e queste domande erano sui suoi brani
+  holdPanels();
   // Mentre Studio stesso crea un documento (archivio, esempio) il progetto
   // viene scritto prima di caricarlo: un caricamento anticipato troverebbe
   // un progetto vuoto e potrebbe salvarlo sopra quello vero.
-  if (S.adopting || !started) return waiting() ? undefined : openNextView();
+  if (S.adopting || !started) {
+    if (waiting()) return;
+    refresh(); // si è tornati al documento di prima: le viste erano ferme, e ripartono da ciò che c'è nel suo progetto
+    return openNextView();
+  }
   const token = ++S.loadToken;
   const docId = core.docs.currentId;
   store.reopened(docId);
@@ -105,12 +113,13 @@ async function loadDocProject() {
   completeDeletions(S.project);
   S.ops = { undo: [], redo: [] }; S.ghosts = {}; S.splitting = null; S.scoreFocus = null; S.caretBrano = null; S.followed = null; S.formGuard = null; S.editingBase = null; S.editingNote = null; S.noteFocus = null;
   trackStop();
-  renderDiary(); // riaprendo lo stesso documento: ciò che si facesse adesso andrebbe sul progetto che si sta lasciando
-  let p = null, failed = false;
+  renderDiary(); holdPanels(); // riaprendo lo stesso documento: ciò che si facesse adesso andrebbe sul progetto che si sta lasciando
+  let p = null, project = null, failed = false;
   // Tornando subito su un documento, la sua ultima modifica può essere ancora in coda: si rileggerebbe la versione di
   // prima, che al salvataggio seguente prenderebbe il posto di quella nuova.
   await savesOf(docId);
-  try { p = await store.getProject(docId); } catch (e) { failed = true; console.warn('[Studio]', e); }
+  // Anche quello di una versione più recente non si sa leggere (upgradeProject).
+  try { p = await store.getProject(docId); project = p && M.upgradeProject(p); } catch (e) { failed = true; console.warn('[Studio]', e); }
   // Un altro cambio di documento è arrivato nel frattempo: questa risposta è vecchia.
   if (token !== S.loadToken || core.docs.currentId !== docId) return;
   S.docId = docId;
@@ -122,8 +131,8 @@ async function loadDocProject() {
   // Un documento delle versioni precedenti ha i marcatori d'inizio nell'HTML
   // anche senza progetto (es. un file .html esportato): si converte lo stesso.
   const legacy = p ? M.isLegacyProject(p) : !!(core.editorEl && core.editorEl.querySelector('[' + M.MARK + ']'));
-  S.project = p ? M.upgradeProject(p) : { ...M.emptyProject(docId), _virtual: true };
-  if (p) store.pruneDiary(docId).catch(e => console.warn('[Studio]', e));
+  S.project = project || { ...M.emptyProject(docId), _virtual: true };
+  if (p) store.pruneDiary(docId, draftFiles(docId)).catch(e => console.warn('[Studio]', e));
   if (legacy) {
     const r = migrateLegacy(S.project);
     if (r.brani || r.orphans.length) persist();
@@ -149,9 +158,43 @@ async function loadDocProject() {
   completeDeletions(S.project);
   store.holdDoc(docId);
   applyScorePanel();
+  holdPanels();
   refresh();
   if (S.lastSel) followCaret(); // il cursore era già nel testo: il pannello va al suo brano
   await openNextView();
+}
+
+/**
+ * Partitura, Appunti, Registrazione e Montaggio lavorano su S.project. Aprendo un altro documento, finché non arriva il suo
+ * (un istante; di più se la lettura va ritentata o si sta aprendo un file) è ancora quello di prima: si vede, ma non si
+ * tocca, perché i comandi dei pannelli non arrivano a nessuno (stopHeld). Restano attivi il foglio, le schede, le viste e i
+ * pulsanti che si controllano da sé (FREE). Ciò che non passa dai pannelli (un tasto, un trascinamento già cominciato)
+ * trova lo stesso controllo dove agisce: operate, undoOp, change, onRecordKey…
+ * Il cambio non deve costare di più: niente «inert», che con molti brani fa rifare al browser lo stile di ogni elemento, e
+ * che si sta aspettando (aria-busy, pannelli attenuati) lo si dice solo se dura.
+ */
+const PANELS = '#hsScore, #hsNotes, #hsRecord, #hsMix', FREE = '[data-diary], .hs-dy-invite, #hsExportAudio';
+const held = () => !!S.project && !ready();
+let holdTimer = 0;
+function holdPanels() {
+  const busy = () => { for (const el of document.querySelectorAll(PANELS)) if (held()) el.setAttribute('aria-busy', 'true'); else el.removeAttribute('aria-busy'); };
+  clearTimeout(holdTimer);
+  if (!held()) { busy(); return; }
+  leaveField();
+  clearMargin();
+  holdTimer = setTimeout(busy, 400);
+}
+/** Sulla finestra, prima di ogni altro ascolto. Il fuoco si sposta come sempre: ciò che si scrivesse dopo non deve finire nel foglio. */
+function stopHeld(e) {
+  const { target } = e;
+  if (!held() || !target.closest || !target.closest(PANELS) || target.closest(FREE)) return;
+  if (e.type === 'click') e.preventDefault(); // una casella non cambia nemmeno alla vista
+  e.stopImmediatePropagation();
+}
+/** Ciò che si scrive in un campo vale quando lo si lascia: lo si fa prima di cambiare documento, o finirebbe in quello dopo. */
+function leaveField() {
+  const a = document.activeElement;
+  if (a && a.closest(PANELS)) a.blur();
 }
 
 /** Delle viste, ciò che valeva per il documento di prima. */
@@ -173,6 +216,7 @@ function freshDoc() {
 function showUnread() {
   S.opening.unread = true;
   S.project = null;
+  holdPanels(); // non c'è più niente da toccare, e «Riprova» deve funzionare
   S.resolved = noBrani();
   freshDoc();
   if (nextView) { const { done } = nextView; nextView = null; done(); }
@@ -518,6 +562,7 @@ async function adoptProject(data) {
   let doc = null;
   try {
     await releaseAudio();
+    leaveField();
     S.adopting = true;
     doc = core.addDocument(data.title, data.html);
     const project = { ...data.project, docId: doc.id, enabled: true, extraSamples: { ...(data.project.extraSamples || {}) } };
@@ -811,6 +856,7 @@ function registerExports() {
 
 // ------------------------------------------------------------------ avvio
 const resolveSoon = debounce(() => {
+  if (!ready()) return; // si sta aprendo un altro documento: si ridisegna quando arriva il suo progetto
   resolve();
   noticeNewOrphans();
   if (S.view === 'scrittura' && document.body.classList.contains('hs-score-panel')) { renderScoreIfIdle(); drawMargin(); }
@@ -829,6 +875,7 @@ async function init() {
   // documento. Gli intervalli seguono ogni modifica subito (anche annulla/ripeti del core); la Partitura
   // si ridisegna poco dopo.
   trackOpen();
+  for (const type of ['pointerdown', 'click', 'change']) window.addEventListener(type, stopHeld, true); // di qui passa tutto ciò che nei pannelli cambia il progetto
   document.addEventListener('hsw:input', e => { trackInput(!!(e.detail && e.detail.replaced)); if (S.project && !waiting()) resolveSoon(); });
   document.addEventListener('hsw:doc', () => loadDocProject());
   // Anche i documenti eliminati mentre Studio si carica: il loro progetto e le loro voci non devono restare nel browser.
@@ -848,7 +895,8 @@ async function init() {
   // Cambio di documento con una modifica non salvata della Partitura: si
   // chiede prima (il core cambia documento solo dopo la decisione).
   HSW.docChangeGuard = proceed => {
-    if (!hasDrafts() || store.isDeleted(S.project.docId)) return false; // il modulo di un documento eliminato non si salva più
+    leaveField();
+    if (!ready() || !hasDrafts() || store.isDeleted(S.project.docId)) return false; // il modulo di un documento già lasciato, o eliminato, non si salva più
     guardDrafts(proceed, uiText('cambiare documento'));
     return true;
   };

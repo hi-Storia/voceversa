@@ -289,7 +289,7 @@ function showInfo(ov, c, p) {
   info.style.top = r.top - 26 + 'px';
   info.textContent = `${fmtTime(compTime(c, p.t))} · ${pct(p.v)}`;
 }
-function hideInfo() { if (info) { info.remove(); info = null; } }
+export function hideInfo() { if (info) { info.remove(); info = null; } }
 
 /** Ascolto in corso: la curva nuova vale da subito (stesso motore, 30 ms di raccordo). */
 function live(c, pts, force = false) {
@@ -527,7 +527,7 @@ export async function applyPreset(c, kind) {
   const manual = legacyManual(c);
   if (manual.length) notes.push(h('p', {}, uiText`La clip ha ${manual.map(sd => uiText`una ${fadeName(sd)} di ${sComma(raw[sd])} s`).join(uiText(' e '))} impostata con il sistema precedente: la forma la sostituisce (il volume non si abbassa due volte).`));
   if (notes.length && hidden.length) notes.push(h('p', {}, hidden.length === 1 ? uiText('Il punto nella parte tagliata della clip resta.') : uiText`I ${hidden.length} punti nella parte tagliata della clip restano.`));
-  if (notes.length && !(await ask({ title: uiText`Applicare «${label}»?`, text: notes, ok: uiText('Applica'), cancel: uiText('Annulla') }))) return false;
+  if (notes.length && !(await ask({ title: uiText`Applicare «${label}»?`, text: notes, ok: uiText('Applica'), cancel: uiText('Annulla'), ofDoc: true }))) return false;
   S.montage.envSel = null;
   const genFades = cur.mode === 'nuovo' && !c.env && !manual.length && (cur.fades.in || cur.fades.out);
   commit(c, clean, { owns: true, status: uiText`«${label}» applicata: ${clean.length} punti, modificabili${genFades ? uiText('; sostituisce le dissolvenze generate per questo ambiente') : ''}. Annulla con Ctrl+Z.` });
@@ -651,7 +651,7 @@ export async function switchToCurve(c) {
   if (exact.length) text.push(h('p', {}, uiText`${exact.map(sd => uiText`La ${fadeName(sd)} (${sComma(k[sd].d)} s)`).join(uiText(' e '))} ${exact.length > 1 ? uiText('diventano') : uiText('diventa')} punti della curva: stesso suono.`));
   text.push(h('p', {}, uiText`${lost.map(sd => uiText`La ${fadeName(sd)} (${sComma(k[sd].d)} s)`).join(uiText(' e '))} non si ${lost.length > 1 ? uiText('possono') : uiText('può')} riprodurre con i punti, perché in quel tratto la curva cambia: ${lost.length > 1 ? uiText('vengono tolte') : uiText('viene tolta')} e in quel tratto la clip suonerà diversamente. Puoi ricrearla trascinando i punti, o annullare con Ctrl+Z.`));
   text.push(h('p', {}, uiText('Da qui in poi i punti restano sul materiale: tagliando la clip non si spostano sul nuovo bordo.')));
-  if (!(await ask({ title: uiText('Passare alla curva?'), text, ok: uiText('Passa alla curva'), cancel: uiText('Mantieni la dissolvenza') }))) return false;
+  if (!(await ask({ title: uiText('Passare alla curva?'), text, ok: uiText('Passa alla curva'), cancel: uiText('Mantieni la dissolvenza'), ofDoc: true }))) return false;
   S.montage.envSel = null;
   commit(c, withRamps(c.env, { in: k.in && k.in.ok ? k.in : null, out: k.out && k.out.ok ? k.out : null }), { owns: true, status: uiText('La clip ora usa solo la curva: le dissolvenze del sistema precedente non agiscono più. Annulla con Ctrl+Z.') });
   return true;

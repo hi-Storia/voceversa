@@ -128,6 +128,33 @@ for (const [what, title] of [['eliminare', PIAZZA], ['cambiare documento', '']])
   });
 }
 
+test('il microfono si apre dopo, e intanto si è andati in un altro documento e tornati: il progetto si sta rileggendo, e non si registra su quello di prima', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => {
+    const md = navigator.mediaDevices, open = md.getUserMedia.bind(md);
+    md.getUserMedia = async c => { await new Promise(go => { window.__allow = go; }); md.getUserMedia = open; return open(c); };
+  });
+  await recBtn(page).click();
+  await expect.poll(() => page.evaluate(() => typeof window.__allow)).toBe('function');
+  await hold(page, 'project');
+  for (const [title, words] of [[PORTO, 'La sera scendeva'], [PIAZZA, 'Era una mattina']]) {
+    await page.locator('#hswDocSel').click();
+    await page.locator('#hswDocMenu [data-doc]', { hasText: title }).first().click();
+    await expect(editor(page)).toContainText(words);
+  }
+  await page.evaluate(() => window.__allow());
+  await page.waitForTimeout(600);
+  expect([await recorder(page), await microphones(page)]).toEqual(['ferma', 0]);
+  await release(page, 'project');
+  await projectLoaded(page);
+  // Ora si registra come sempre.
+  await recBtn(page).click();
+  await expect.poll(() => recorder(page), { timeout: 10_000 }).toBe('registra');
+  await page.keyboard.press('Shift+Space');
+  await expect(page.locator('#hsRecStatus')).toContainText(/salvata|conclusa/);
+  expect((await studioState(page)).project.takes).toHaveLength(1);
+});
+
 test('R premuto prima che arrivi il progetto del documento comparso: non si registra per quello eliminato', async ({ page }) => {
   await start(page);
   await hold(page, 'project');

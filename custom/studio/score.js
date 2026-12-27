@@ -21,7 +21,7 @@ import { uiText } from './i18n.js';
 // Ogni operazione sulla segmentazione si annulla dal pannello o con Ctrl+Z
 // nel foglio (finché il testo non è cambiato dopo l'operazione).
 
-import { S, HSW, $, h, core, sicon, icon, CUE_COLOR, M, AN, persist, resolve, previewSample, hooks, debounce, anchorsChanged, observeSelection, editorKey, textModel, unread, unreadBox } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, CUE_COLOR, M, AN, persist, resolve, previewSample, hooks, debounce, anchorsChanged, observeSelection, editorKey, textModel, ready, unread, unreadBox } from './shared.js';
 import { openLibrary } from './library.js';
 
 const POSITION_LABEL = { inizio: uiText('All\'inizio del brano'), fine: uiText('Alla fine del brano'), prima: uiText('Prima del brano'), dopo: uiText('Dopo il brano') };
@@ -65,7 +65,7 @@ let editorPointer = false;
 document.addEventListener('pointerdown', e => { editorPointer = !!(core && core.editorEl && e.target && core.editorEl.contains(e.target)); }, true);
 document.addEventListener('pointerup', () => { if (editorPointer) { editorPointer = false; followCaret(); } }, true);
 export const followCaret = debounce(() => {
-  if (!S.project || S.view !== 'scrittura' || !document.body.classList.contains('hs-score-panel')) return;
+  if (!ready() || S.view !== 'scrittura' || !document.body.classList.contains('hs-score-panel')) return;
   // La risoluzione dopo la scrittura arriva con un breve ritardo: il cursore si confronta con il testo attuale.
   if (core.docs.currentId === S.project.docId && textModel().text !== S.resolved.text) resolve();
   // Scheda Appunti: il pannello segue gli appunti, non i brani.
@@ -233,8 +233,11 @@ const soundsNow = () => ({ cues: [...S.project.cues], freeClips: [...S.project.f
  * intervalli e materiali e restituisce { undo, redo } per i soli materiali.
  * held: i suoni di prima e di dopo, che Annulla e Ripeti possono riportare: la
  * Biblioteca non ne cancella il file (usageOf in library.js).
+ * Aprendo un altro documento, finché non arriva il suo progetto non si cambia nulla: S.project è ancora
+ * quello di prima (ready). Vale anche per Annulla e Ripeti.
  */
 export function operate(label, ids, run, { focus, textKeys = null } = {}) {
+  if (!ready()) return;
   resolve();
   const id = 'op' + (++opSeq);
   const before = pickAnchors(ids), held = [soundsNow()];
@@ -256,7 +259,7 @@ function afterChange(focus) {
   hooks.refresh();
 }
 export function undoOp() {
-  const op = S.ops.undo.pop();
+  const op = ready() && S.ops.undo.pop();
   if (!op) return false;
   // Divisione con un nuovo paragrafo: il paragrafo si toglie insieme (un solo
   // passo), se il testo è ancora esattamente quello di subito dopo.
@@ -277,7 +280,7 @@ export function undoOp() {
   return true;
 }
 export function redoOp() {
-  const op = S.ops.redo.pop();
+  const op = ready() && S.ops.redo.pop();
   if (!op) return false;
   if (op.textUndone && editorKey() === op.key && core.ui && core.ui.redo) {
     core.ui.redo();
@@ -1128,6 +1131,11 @@ export function draftDialog(message, save, discard, next) {
   setTimeout(() => go.focus(), 30);
 }
 function closeDraftDialog() { const d = $('#hsDraftDlg'); if (d) d.remove(); }
+/**
+ * Cambiando documento: le finestre aperte chiedono ancora che cosa fare dei brani di quello di prima, e un pulsante tenuto
+ * premuto era suo. Il pannello nuovo non aspetta che lo si lasci: il clic varrebbe per l'altro documento.
+ */
+export function closeScoreDialogs() { closeRemoveDialog(); closeClear(); closeDraftDialog(); pointerInPanel = false; }
 
 /** Apre o chiude una scheda dal pannello: è navigazione, nessuna domanda. */
 function toggleCard(id) {
@@ -1551,7 +1559,7 @@ export function drawMargin() {
   const root = core.editorEl;
   // Il margine fa parte della Partitura: con il pannello chiuso il foglio resta pulito.
   if (!S.project || S.view !== 'scrittura' || !root || !document.body.classList.contains('hs-score-panel')) return;
-  if (core.docs.currentId !== S.project.docId) return;
+  if (!ready()) return; // il testo è già quello nuovo, i brani sono ancora quelli di prima
   const page = root.closest('.paper-page');
   if (!page) return;
   const model = textModel();

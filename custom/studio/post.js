@@ -10,7 +10,7 @@ import { uiText } from './i18n.js';
 // Le regole stanno in model.js (uniformazione) e audio.js (grafo): ascolto
 // ed esportazione le applicano allo stesso modo.
 
-import { S, $, h, core, sicon, fmtDb, M, A, store, persist, compose, loadBuffers, fetchBytes } from './shared.js';
+import { S, $, h, core, sicon, fmtDb, M, A, store, persist, compose, loadBuffers, fetchBytes, latest } from './shared.js';
 import { measure, normalizationGain, NORM_MAX_GAIN_DB } from './loudness.js';
 
 export const MEASURE_RATE = 48000; // la norma BS.1770 è definita a 48 kHz
@@ -29,6 +29,17 @@ export async function measureBuffer(buffer) {
   return measure(ch, MEASURE_RATE);
 }
 
+/**
+ * Scrive una misura nel suo progetto. Misurando si può aver lasciato il documento, ed esserci tornati: il progetto di allora,
+ * salvato adesso, cancellerebbe ciò che si è fatto dopo. Se non si legge, si misurerà di nuovo.
+ */
+async function keep(project, write) {
+  const now = await latest(project).catch(() => null);
+  if (!now) return;
+  write(now);
+  persist(now);
+}
+
 /** Loudness delle take che non l'hanno ancora (progetti delle iterazioni precedenti). */
 export async function ensureTakeLoudness(project) {
   let changed = false;
@@ -40,7 +51,7 @@ export async function ensureTakeLoudness(project) {
     } catch (e) { t.lufs = null; }
     changed = true;
   }
-  if (changed) persist(project);
+  if (changed) await keep(project, now => { for (const t of now.takes) if (t.lufs === undefined) t.lufs = (project.takes.find(x => x.id === t.id) || t).lufs; });
   return changed;
 }
 const round = v => (Number.isFinite(v) ? +v.toFixed(2) : null);
@@ -59,8 +70,8 @@ export async function ensureNormalization(onStatus) {
   const rendered = await A.render(base, buffers, MEASURE_RATE);
   const m = await measureBuffer(rendered);
   const n = normalizationGain(m, tl.post.target, tl.post.ceiling);
-  project.post.normCache = { key: tl.key, gainDb: +n.gainDb.toFixed(2), lufs: round(m.lufs), truePeakDb: round(m.truePeakDb), reached: round(n.reached), limitedByPeak: n.limitedByPeak, limitedByMax: !!n.limitedByMax, shortfall: round(n.shortfall), silent: !!n.silent, measuredAt: Date.now() };
-  persist(project); // misurando si può aver lasciato il documento
+  const normCache = { key: tl.key, gainDb: +n.gainDb.toFixed(2), lufs: round(m.lufs), truePeakDb: round(m.truePeakDb), reached: round(n.reached), limitedByPeak: n.limitedByPeak, limitedByMax: !!n.limitedByMax, shortfall: round(n.shortfall), silent: !!n.silent, measuredAt: Date.now() };
+  await keep(project, now => { now.post.normCache = normCache; });
   return compose();
 }
 

@@ -340,6 +340,14 @@ export const waiting = () => !!S.opening && S.opening.docId === core.docs.curren
 export const ready = () => !!S.project && S.project.docId === core.docs.currentId && !waiting();
 
 /**
+ * Per ciò che finisce più tardi (un file da scegliere, una lettura): il progetto in cui si è cominciato è ancora quello su cui
+ * si lavora? Cambiando documento no, nemmeno se poi ci si torna: il progetto è stato riletto.
+ */
+export const here = () => { const { project } = S; return () => S.project === project && ready(); };
+/** Un file scelto quando non si è più lì (here): non entra nel documento che si vede, e lo si dice. */
+export const tooLate = file => core.notify('warning', uiText`«${file.name}» non è stato importato: hai lasciato il documento per cui lo sceglievi.`);
+
+/**
  * Il progetto del documento che si vede c'è, forse, ma il browser non è riuscito a leggerlo (loadDocProject). Si continua
  * ad aspettarlo: uno vuoto al suo posto, al primo salvataggio, lo sostituirebbe.
  */

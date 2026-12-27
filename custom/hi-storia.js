@@ -1332,7 +1332,8 @@
     saveSilently() { if (editor.editorEl && docs.current) { docs.update(editor.editorEl.innerHTML); editor.textarea.value = editor.editorEl.innerHTML; } },
     notify: (type, msg) => ui.notify(type, msg),
     focusEditor: () => focusEditorNow(),
-    confirm: (title, msg, ok) => showConfirm(title, msg, ok),
+    /** Una domanda dei moduli riguarda il documento che si vede: se se ne apre un altro si chiude, e la risposta è no. */
+    confirm: (title, msg, ok) => { showConfirm(title, msg, ok); document.addEventListener('hsw:doc', closeConfirm, { once: true }); },
     addDocument(title, html) { const d = addDocument(title, html); afterImport(); return d; },
     selectDocument(id) {
       const go = () => { docs.select(id); ui.loadCurrentDoc(); ui.renderDocTabs(); ui.renderDocList(); };

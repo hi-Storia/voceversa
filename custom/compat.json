@@ -129,6 +129,7 @@
       "const ImageTools",
       "buildUI()",
       "function showConfirm(",
+      "function closeConfirm(",
       "function htmlToMarkdown(",
       "function slugify(",
       "function formatDate(",

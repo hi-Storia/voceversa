@@ -62,6 +62,54 @@ test('il microfono si stacca durante una nota a voce: lo si dice, ciò che è re
   expect([e.text, e.audio.duration > 0.8, await streams(page)]).toEqual(['Prima prova', true, 0]);
 });
 
+test('nota a voce di una traccia eliminata mentre la si corregge, cambiando documento: si riascolta, si salva e si esporta; se manca, lo si dice', async ({ page }) => {
+  await openApp(page);
+  await openDemo(page);
+  await page.locator('#hsDiaryBtn').click();
+  await voice(page);
+  await page.locator('#hsDyVoiceStop').click();
+  await expect(page.locator('.hs-dy-composer audio')).toBeVisible();
+  await page.locator('#hsDyText').fill('Con la mia voce');
+  await page.locator('#hsDySave').click();
+  const entry = page.locator('.hs-dy-entry'), correct = page.getByRole('button', { name: 'Correggi', exact: true });
+  await expect(entry.locator('audio')).toBeVisible();
+  await correct.click();
+  await page.locator('#hsDyText').fill('Con la mia voce, corretta');
+  await entry.locator('.hs-danger').click();
+  await expect(entry).toHaveCount(0);
+  await selectDocByTitle(page, 'Benvenuto');
+  await page.waitForTimeout(400); // la pulizia dei file delle tracce eliminate
+  await selectDocByTitle(page, 'Una mattina');
+  const au = page.locator('.hs-dy-composer audio');
+  await au.evaluate(a => { a.preload = 'auto'; a.load(); });
+  await expect.poll(() => au.evaluate(a => a.readyState)).toBeGreaterThan(0);
+  await page.locator('#hsDySave').click();
+  await expect(entry).toHaveText(/Con la mia voce, corretta/);
+  await expect(entry.locator('audio')).toBeVisible();
+  const voices = async () => {
+    await exportMenu(page, 'project');
+    const zip = await JSZip.loadAsync((await download(page, () => page.locator('#hsAskOk').click())).buffer);
+    const m = JSON.parse(await zip.file('manifest.json').async('string'));
+    return Promise.all(m.project.diary.map(async e => [e.text, e.audio ? (await zip.file(m.diary.find(x => x.id === e.audio.id).file).async('nodebuffer')).length > 1000 : null]));
+  };
+  expect(await voices()).toEqual([['Con la mia voce, corretta', true]]);
+
+  // Il file non c'è più da nessuna parte: la traccia non si salva come se ci fosse.
+  await page.evaluate(async () => {
+    const [e] = window.HSW.studioApi.state.project.diary;
+    await (await import(new URL('custom/studio/store.js', document.baseURI).href)).deleteAudio(e.audio.id);
+  });
+  await correct.click();
+  await page.locator('#hsDyText').fill('Senza voce');
+  await page.locator('#hsDySave').click();
+  await expect(page.locator('#hsDyMsg')).toHaveText('La traccia NON è stata salvata: la nota a voce non è più in questo browser. Toglila, poi salva di nuovo.');
+  await expect(entry).toHaveText(/Con la mia voce, corretta/);
+  await page.getByRole('button', { name: 'Togli la nota a voce' }).click();
+  await page.locator('#hsDySave').click();
+  await expect(entry).toHaveText(/Senza voce/);
+  expect(await voices()).toEqual([['Senza voce', null]]);
+});
+
 for (const locks of [true, false]) {
   test(`Annulla nel Diario dopo l'apertura di una seconda scheda: foto e voce nel .vove (${locks ? 'con' : 'senza'} Web Locks)`, async ({ page, context }) => {
     if (!locks) await context.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));

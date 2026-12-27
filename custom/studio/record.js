@@ -5,7 +5,7 @@ import { uiText } from './i18n.js';
 // Le registrazioni originali non vengono mai modificate: volume, tagli e
 // dissolvenze si applicano nel montaggio.
 
-import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, latest, ready, download } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, latest, ready, here, tooLate, download } from './shared.js';
 import { cueSummary } from './score.js';
 import { notesOfBrano } from './notes.js';
 import { measureBuffer } from './post.js';
@@ -161,7 +161,7 @@ export function renderRecord() {
     h('label', { class: 'hs-check hs-countdown-opt' }, h('input', { type: 'checkbox', id: 'hsCountdown', checked: prefs.countdown, disabled: !!rec, onchange: e => savePrefs(p => { p.countdown = e.target.checked; }) }), h('span', {}, uiText('Conto alla rovescia (3 s)'))),
     h('label', { class: 'hs-check hs-consecutive-opt', title: uiText('Con → (o «Registra il successivo») la take si salva e la registrazione continua nel brano successivo, senza fermarsi') }, h('input', { type: 'checkbox', id: 'hsConsecutive', checked: prefs.consecutive, disabled: !!rec, onchange: e => { savePrefs(p => { p.consecutive = e.target.checked; }); renderRecord(); } }), h('span', {}, uiText('Registrazione consecutiva (un brano dopo l\'altro)'))),
     h('button', { class: 'btn btn-secondary btn-sm', type: 'button', id: 'hsMonitorBtn', disabled: !!rec, 'aria-pressed': String(!!S.monitor), onclick: toggleMonitor, html: sicon('headphones') + `<span>${S.monitor ? uiText('Interrompi la prova') : uiText('Prova il microfono')}</span>` }),
-    h('button', { class: 'btn btn-secondary btn-sm', type: 'button', id: 'hsImportBtn', disabled: !!rec, onclick: () => { S.importFor = b.id; $('#hsImportAudio').click(); }, html: icon('open') + uiText('<span>Importa un file</span>') }));
+    h('button', { class: 'btn btn-secondary btn-sm', type: 'button', id: 'hsImportBtn', disabled: !!rec, onclick: () => { S.importFor = b.id; importHere = here(); $('#hsImportAudio').click(); }, html: icon('open') + uiText('<span>Importa un file</span>') }));
   const extra = h('div', { class: 'hs-rec-extra' }, tools, micPanel(!!rec), keysPanel(prefs),
     takes.length ? h('div', { class: 'hs-takes-head' }, h('h3', {}, 'Take'), rec ? null : hooks.diaryLink('take', b.id)) : h('p', { class: 'hs-hint' }, uiText('Le registrazioni restano tutte finché non le elimini tu: potrai scegliere quella da usare.')),
     tl);
@@ -286,7 +286,7 @@ function keysPanel(prefs) {
  * di dialogo; su un pulsante Spazio e Invio restano quelli del pulsante.
  */
 function onRecordKey(e) {
-  if (S.view !== 'registrazione' || !S.project || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (S.view !== 'registrazione' || !ready() || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
   if (!S.resolved || !S.resolved.brani.length || !recPrefs().keys) return;
   if (document.querySelector('.modal.open, dialog[open], #settingsPanel.open, [role="menu"]:not([hidden])')) return;
   const a = document.activeElement;
@@ -672,7 +672,7 @@ async function startRecording(b) {
     } else rec = await A.startRecording(opts);
     // Il microfono si apre dopo un po' (il browser può chiedere il permesso): se intanto il documento è cambiato, o
     // è stato eliminato, questo brano non è di quello che si vede.
-    if (S.project !== project || core.docs.currentId !== project.docId) { rec.cancel(); return; }
+    if (S.project !== project || !ready()) { rec.cancel(); return; }
     // La take appartiene a questo progetto e a questo brano anche se nel
     // frattempo si cambia documento.
     mine = S.recorder = { ...rec, pause: rec.pause, resume: rec.resume, get paused() { return rec.paused; }, mode: consecutive ? 'consecutive' : 'single', brano: b.id, letter: b.letter, hash: b.hash, text: b.text, project: S.project, counting: prefs.countdown ? 3 : 0, queue: Promise.resolve(), switching: false };
@@ -858,7 +858,11 @@ async function offerTakes(project, text, files) {
     ok: files.length === 1 ? uiText('Scarica la registrazione') : uiText('Scarica le registrazioni'), cancel: uiText('Chiudi') })) for (const [blob, name] of files) download(blob, name);
 }
 
+let importHere = ready; // il progetto per cui si sta scegliendo un file: intanto se ne può essere aperto un altro
 export async function importTakeFile(file) {
+  const still = importHere;
+  importHere = ready;
+  if (!still()) { tooLate(file); return; }
   const b = S.resolved.brani.find(x => x.id === S.importFor) || S.resolved.brani.find(x => x.id === S.selected);
   if (!b) return;
   if (!ACCEPT.test(file.name) && !/^audio\//.test(file.type)) { setStatus(uiText`«${file.name}» non sembra un file audio (formati: WAV, MP3, OGG, WebM, M4A, FLAC).`, 'error'); return; }

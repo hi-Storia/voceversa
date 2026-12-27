@@ -138,12 +138,15 @@ export async function updateUserSample(id, patch) {
 /**
  * Piccola finestra di conferma con due scelte; risolve true / false. firm: si chiude solo con i suoi pulsanti. Compare
  * da sola, mentre si fa altro: con un clic fuori, o con Esc premuto per un altro motivo, si perderebbe qualcosa.
+ * ofDoc: chiede di cambiare il documento che si vede; se se ne apre un altro si chiude, e la risposta è no.
  */
-export function ask({ title, text, ok, cancel = uiText('Annulla'), danger = false, firm = false }) {
+export function ask({ title, text, ok, cancel = uiText('Annulla'), danger = false, firm = false, ofDoc = false }) {
   return new Promise(resolve => {
     const back = document.activeElement;
     // Alla chiusura il fuoco torna dov'era (per esempio nella Biblioteca), così Esc e Tab continuano a funzionare.
-    const close = v => { dlg.remove(); if (back && back.isConnected && back.focus) back.focus({ preventScroll: true }); else { const lib = $('#hsLibrary .modal-content'); if (lib) { lib.tabIndex = -1; lib.focus({ preventScroll: true }); } } resolve(v); };
+    const no = () => close(false);
+    if (ofDoc) document.addEventListener('hsw:doc', no);
+    const close = v => { document.removeEventListener('hsw:doc', no); dlg.remove(); if (back && back.isConnected && back.focus) back.focus({ preventScroll: true }); else { const lib = $('#hsLibrary .modal-content'); if (lib) { lib.tabIndex = -1; lib.focus({ preventScroll: true }); } } resolve(v); };
     const okBtn = h('button', { type: 'button', class: 'btn ' + (danger ? 'btn-danger' : 'btn-primary'), id: 'hsAskOk', onclick: () => close(true) }, ok);
     const dlg = h('div', { class: 'modal open hs-ask', id: 'hsAsk', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'hsAskTitle', 'aria-describedby': 'hsAskText' },
       h('div', { class: 'modal-backdrop', onclick: () => { if (!firm) close(false); } }),

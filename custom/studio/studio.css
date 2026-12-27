@@ -1949,6 +1949,8 @@ body[data-hs-studio-view="montaggio"].hs-mix-msg #hsStatusInfo { display: none; 
 .hs-dy-actions [aria-disabled=true] { opacity: .55; cursor: default; }
 .hs-diary form[inert] { animation: hs-dy-saving .2s .4s forwards; } /* solo se il salvataggio si fa aspettare (una foto) */
 @keyframes hs-dy-saving { to { opacity: .6; } }
+/* Ancora del documento di prima: il progetto di quello aperto si fa aspettare (holdPanels). */
+.hs-score[aria-busy=true], .hs-view[aria-busy=true] { opacity: .6; transition: opacity .2s; }
 .hs-dy-empty { margin: 4px 0 14px; font-size: 13px; color: var(--hs-muted); }
 .hs-dy-wait { animation: hs-dy-wait 0s .3s both; } /* il progetto arriva quasi sempre prima: l'attesa si dice solo se dura */
 @keyframes hs-dy-wait { from { opacity: 0; } }
