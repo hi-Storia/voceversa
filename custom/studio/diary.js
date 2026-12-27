@@ -31,7 +31,7 @@ import { uiText } from './i18n.js';
 //   - il diario non entra nel testo, nella Partitura, nella composizione né
 //     nell'audio esportato.
 
-import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, latest } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, unread, unreadBox, latest } from './shared.js';
 import { selection, excerpt } from './score.js';
 import { recPrefs, stopTakeAudio, stopMonitor } from './record.js';
 import { ask } from './library.js';
@@ -48,7 +48,7 @@ const D = {
   early: null,         // documento per cui si è aperto il diario prima che arrivasse il progetto
   drafts: new Map(),   // bozze per documento: cambiare documento non le perde
   removed: null,       // ultima traccia eliminata: { docId, entry, index }
-  later: null,         // ripensamento in corso: { docId, entry, text }
+  later: new Map(),    // ripensamenti in corso, uno per traccia (laterKey): { docId, entry, text }
   message: null,       // esito dell'ultima operazione: { kind, text }
   fresh: null,         // traccia appena salvata (da portare in vista)
   top: false,          // il prossimo ridisegno parte dall'alto (si è aperto il diario su qualcosa)
@@ -86,14 +86,14 @@ export const diaryCites = takeId => list().some(e => (e.attachments || []).some(
 function newDraft() {
   const last = chronological().pop();
   // Chi scrive di solito è chi ha scritto l'ultima volta in questo documento: nomi già pronti, da cambiare.
-  return { docId: S.docId, editing: null, text: '', authors: last ? [...(last.authors || [])] : [], authorInput: '', image: null, audio: null, attachments: [], pending: Promise.resolve(), base: '' };
+  return { docId: S.docId, editing: null, text: '', authors: last ? [...(last.authors || [])] : [], authorInput: '', image: null, audio: null, attachments: [], pending: Promise.resolve(), coming: 0, base: '' };
 }
 const draftKey = d => JSON.stringify([d.text.trim(), d.image && (d.image.id || d.image.url), d.audio && (d.audio.id || d.audio.url), d.attachments.map(written).filter(x => x.length), d.editing ? [d.authors, d.attachments.map(a => a.kind + JSON.stringify(a.refs))] : null]);
 /** Ciò che in un allegato viene da chi scrive: risposte e punti segnati sulle onde. */
 const written = a => [(a.answers || []).filter(x => x.a.trim()).map(x => x.a), ((a.facts || {}).takes || []).map(t => t.marks || [])].filter(x => x.flat().length);
 const answered = a => (a.answers || []).some(x => x.a.trim());
-/** Contiene qualcosa di scritto o registrato che andrebbe perso? (un allegato si rimette con un clic) */
-const isDirty = d => !!d && draftKey(d) !== d.base;
+/** Contiene, o sta per contenere, qualcosa di scritto o registrato che andrebbe perso? (un allegato si rimette con un clic) */
+const isDirty = d => !!d && (!!d.saving || d.coming > 0 || (!!D.rec && D.rec.d === d) || draftKey(d) !== d.base);
 const currentDraft = () => D.drafts.get(core.docs.currentId) || null;
 function ensureDraft() {
   if (!currentDraft()) { const d = newDraft(); d.base = draftKey(d); D.drafts.set(S.docId, d); }
@@ -108,13 +108,39 @@ function dropDraft(d) {
  * il documento tornasse, ma non è più «da salvare»: non si potrebbe raggiungere.
  */
 const reachable = x => core.docs.docs.some(d => d.id === x.docId);
-const laterDirty = () => !!(D.later && D.later.text.trim()) && reachable(D.later);
+/** È ancora la bozza del suo documento? Mentre qualcosa si preparava può essere stata buttata via. */
+const current = d => D.drafts.get(d.docId) === d;
+/**
+ * Qualcosa sta entrando nella bozza: una foto che si prepara, una nota a voce che si chiude. Vale già come parte della
+ * bozza (isDirty) e il salvataggio la aspetta. job non si interrompe mai: dà l'errore da dire, o niente. Se intanto si sta
+ * salvando, l'errore lo dice il salvataggio (save).
+ */
+function arriving(d, job) {
+  d.coming++;
+  syncDirty();
+  const done = job.then(error => { d.coming--; if (error && d.saving) d.failed = error; syncDirty(); return error; });
+  d.pending = Promise.all([d.pending, done]);
+  return done;
+}
+const laterKey = (entry, docId = S.docId) => docId + '|' + entry;
+const laterDirty = () => [...D.later.values()].some(l => l.text.trim() && reachable(l));
 /** Bozze da salvare: valgono per l'avviso alla chiusura della pagina e per il cambio di lingua. */
 export const diaryDirty = () => !!D.rec || laterDirty() || [...D.drafts.values()].some(d => isDirty(d) && reachable(d));
 function syncDirty() {
   HSW.setDirty(SAVE, diaryDirty() ? uiText('Una traccia del diario non è ancora salvata') : false);
-  const b = $('#hsDiaryBtn');
+  const b = $('#hsDiaryBtn'), fix = $('#hsDyFix');
   if (b) b.classList.toggle('hs-dy-has-draft', isDirty(currentDraft()));
+  if (fix) syncFix(fix);
+}
+/**
+ * «Correggi» mette l'ultima traccia nel foglio in cui si scrive: finché c'è una bozza appare spento, e premuto dice
+ * perché (editEntry). Si aggiorna a ogni lettera: il cassetto, scrivendo, non si ridisegna.
+ */
+function syncFix(b) {
+  const writing = isDirty(currentDraft());
+  b.setAttribute('aria-disabled', String(writing));
+  b.title = writing ? uiText('Prima salva o annulla la bozza in corso') : uiText('L’ultima traccia si può ancora correggere');
+  return b;
 }
 
 // ------------------------------------------------------------------ allegati: ciò che si ha davanti
@@ -173,9 +199,11 @@ function attach(d, kind, id = null) {
   if (i >= 0) d.attachments[i] = carry(d.attachments[i], a); else d.attachments.push(a);
   return a;
 }
-/** L'allegato si aggiorna; risposte e segni già messi passano al nuovo. */
+/** L'allegato si aggiorna; risposte e segni già messi passano al nuovo, e così le take eliminate dopo: non si potrebbero copiare di nuovo. */
 function carry(old, next) {
-  for (const t of next.facts.takes || []) { const o = (old.facts.takes || []).find(x => x.id === t.id); if (o && o.marks) t.marks = o.marks; }
+  const had = old.facts.takes || [];
+  for (const t of next.facts.takes || []) { const o = had.find(x => x.id === t.id); if (o && o.marks) t.marks = o.marks; }
+  if (next.facts.takes) next.facts.takes = [...had.filter(t => !takeNow(t.id)), ...next.facts.takes].sort((x, y) => Date.parse(x.createdAt) - Date.parse(y.createdAt));
   const answers = (old.answers || []).filter(x => !x.ref || (next.facts.takes.length > 1 && next.facts.takes.some(t => t.id === x.ref)));
   if (answers.length) next.answers = answers;
   return next;
@@ -417,16 +445,18 @@ export async function stopVoice() {
   D.rec = null;
   clearInterval(mine.timer);
   if (!mine.rec) { syncDirty(); render(); return; } // il microfono non era ancora aperto
-  const elapsed = mine.rec.elapsed();
-  let error = '';
-  try {
-    const blob = await mine.rec.stop();
-    let duration = elapsed;
-    try { duration = await A.decodeDuration(blob); } catch (e) { /* resta la durata misurata */ }
-    if (mine.d.audio && !mine.d.audio.id) URL.revokeObjectURL(mine.d.audio.url);
-    mine.d.audio = { blob, mime: (blob.type || 'audio/webm').split(';')[0], duration: +duration.toFixed(2), url: URL.createObjectURL(blob) };
-  } catch (e) { error = uiText`Nota a voce non riuscita: ${e.message || e}`; }
-  finish(mine.d.docId, error, 'voice');
+  const { d, rec } = mine, elapsed = rec.elapsed();
+  const error = await arriving(d, (async () => {
+    try {
+      const blob = await rec.stop();
+      let duration = elapsed;
+      try { duration = await A.decodeDuration(blob); } catch (e) { /* resta la durata misurata */ }
+      if (d.audio && !d.audio.id) URL.revokeObjectURL(d.audio.url);
+      d.audio = { blob, mime: (blob.type || 'audio/webm').split(';')[0], duration: +duration.toFixed(2), url: URL.createObjectURL(blob) };
+      return '';
+    } catch (e) { return uiText`Nota a voce non riuscita: ${e.message || e}`; }
+  })());
+  if (!d.saving) finish(d.docId, error, 'voice');
 }
 
 // ------------------------------------------------------------------ salvataggio
@@ -464,13 +494,20 @@ async function save() {
   const d = currentDraft();
   if (!d || d.saving || D.rec || !ready()) return;
   addAuthor(d);
-  if (!canSave(d)) { say('error', asks(d) ? uiText('Rispondi ad almeno una domanda, oppure aggiungi un testo, un’immagine o una nota a voce.') : uiText('Scrivi qualcosa, oppure aggiungi un’immagine, una nota a voce o ciò che hai davanti.'), 'text'); return; }
-  d.saving = true; D.message = null;
+  const nothing = asks(d) ? uiText('Rispondi ad almeno una domanda, oppure aggiungi un testo, un’immagine o una nota a voce.') : uiText('Scrivi qualcosa, oppure aggiungi un’immagine, una nota a voce o ciò che hai davanti.');
+  if (!canSave(d) && !d.coming) { say('error', nothing, 'text'); return; }
+  d.saving = true; d.failed = ''; D.message = null;
   render();
   const mine = S.project, now = new Date().toISOString(), files = [], media = {};
   let id = null, error = '';
   try {
     await d.pending;
+    if (d.failed || !canSave(d)) { // la foto o la nota che si aspettava non c'è: se salvare senza lo decide chi scrive
+      d.saving = false;
+      const why = d.failed ? d.failed.replace(/\.?$/, '.') : nothing;
+      finish(d.docId, canSave(d) ? uiText`${why} La traccia non è ancora salvata: salvala così com’è, oppure riprova.` : why, 'text');
+      return;
+    }
     const project = await latest(mine); // aspettando si può aver lasciato il documento, ed esserci tornati
     if (store.isDeleted(project.docId)) { syncDirty(); return; } // con il documento se n'è andata anche la bozza
     for (const [k, kind] of [['image', 'diario-immagine'], ['audio', 'diario-audio']]) {
@@ -502,9 +539,11 @@ async function save() {
   finish(d.docId, error, error ? 'text' : 'entry-' + id, { kind: 'ok', text: uiText('Traccia salvata nel diario.') });
 }
 function editEntry(e) {
+  const cur = currentDraft();
+  if (isDirty(cur)) { say('', uiText('Prima salva o annulla la bozza in corso') + '.', D.rec ? 'voice-stop' : 'text'); return; }
   const d = { ...newDraft(), editing: e.id, free: !(e.attachments || []).some(answered), text: e.text || '', authors: [...(e.authors || [])], image: e.image ? { ...e.image } : null, audio: e.audio ? { ...e.audio } : null, attachments: JSON.parse(JSON.stringify(e.attachments || [])) };
   d.base = draftKey(d);
-  const cur = currentDraft(); if (cur) dropDraft(cur);
+  if (cur) dropDraft(cur);
   D.drafts.set(S.docId, d);
   D.message = null;
   render('text');
@@ -529,7 +568,7 @@ async function removeEntry(e) {
     if (S.project !== project) return;
     D.removed = { docId: S.docId, entry: e, index, files: files.filter(f => f && f.docId === project.docId) };
     for (const m of [e.image, e.audio]) if (m && m.id) S.pendingAudioDelete.push(m.id);
-    if (D.later && D.later.entry === e.id) D.later = null;
+    D.later.delete(laterKey(e.id));
   } catch (err) { error = uiText`Eliminazione non riuscita: ${err.message || err}`; }
   finish(project.docId, error, 'undo');
 }
@@ -545,29 +584,42 @@ async function restoreEntry() {
   } catch (err) { error = uiText`Ripristino non riuscito: ${err.message || err}`; }
   finish(r.docId, error, 'entry-' + r.entry.id);
 }
-/** Ripensamento: una riga con la sua data, sotto la traccia. Ciò che si pensava allora resta. */
-async function saveLater() {
-  const l = D.later;
-  if (!l || !l.text.trim()) return;
+/**
+ * Ripensamento: una riga con la sua data, sotto la traccia. Ciò che si pensava allora resta. Se ne possono scrivere
+ * insieme su più tracce: aprirne uno non tocca gli altri, chiude solo quelli rimasti vuoti.
+ */
+function openLater(entry) {
+  for (const [k, l] of D.later) if (!l.text.trim()) D.later.delete(k);
+  D.later.set(laterKey(entry), { docId: S.docId, entry, text: '' });
+  render('later-' + entry);
+}
+async function saveLater(l) {
+  if (l.saving || !l.text.trim()) return;
   const add = { createdAt: new Date().toISOString(), text: l.text.trim() };
   let error = '';
+  l.saving = true;
+  render();
   try {
     await commit(entries => entries.map(e => (e.id === l.entry ? { ...e, later: [...(e.later || []), add] } : e)));
-    D.later = null;
+    D.later.delete(laterKey(l.entry, l.docId));
   } catch (err) { error = uiText`Il ripensamento NON è stato salvato (${err.message || err}). È ancora qui: riprova.`; }
+  l.saving = false;
   finish(l.docId, error, 'entry-' + l.entry);
 }
+/** Vale l'ultima foto scelta: di una scelta prima, o di una bozza buttata via, non resta nulla anche se è pronta dopo. */
 async function setImage(d, file) {
   if (!file) return;
-  if (d.docId === core.docs.currentId) D.message = { kind: '', text: uiText('Preparo l’immagine…') }; // mentre si sceglieva può essersi aperto un altro documento
-  render();
-  let error = '';
-  try {
-    const m = await optimizeImage(file);
+  const mine = d.photo = {}, wanted = () => d.photo === mine && current(d);
+  const job = arriving(d, optimizeImage(file).then(m => {
+    if (!wanted()) return '';
     if (d.image && !d.image.id) URL.revokeObjectURL(d.image.url);
     d.image = { ...m, url: URL.createObjectURL(m.blob) };
-  } catch (e) { error = uiText`Immagine non aggiunta: ${e.message || e}.`; }
-  finish(d.docId, error, 'image');
+    return '';
+  }).catch(e => (wanted() ? uiText`Immagine non aggiunta: ${e.message || e}.` : '')));
+  if (d.docId === core.docs.currentId) D.message = { kind: '', text: uiText('Preparo l’immagine…') }; // mentre si sceglieva può essersi aperto un altro documento
+  render();
+  const error = await job;
+  if (wanted() && !d.saving) finish(d.docId, error, 'image');
 }
 
 // ------------------------------------------------------------------ come si mostra
@@ -630,9 +682,11 @@ function sheetView(d, a, onRemove) {
 }
 function stepView(d, a, s) {
   const old = answerOf(a, s.key), q = (old && old.q) || s.q, fk = fieldKey(a, s.key), id = 'hsDy-' + fk.replace(/[^\w-]/g, '-');
+  // Nella scheda resta anche una take che il brano non ha più, e il suo pulsante lo dice: è un ricordo, il montaggio non saprebbe che cosa suonare.
+  const gone = t => (M.takesOf(S.project, a.refs.brano).some(x => x.id === t.id) ? '' : takeNow(t.id) ? uiText('ora in un altro brano') : uiText('eliminata dopo'));
   const chips = (cls, label, on, choose) => h('div', { class: 'hs-dy-picker ' + cls, role: 'group', 'aria-label': label }, cls === 'use' ? h('span', { 'aria-hidden': 'true' }, label) : null, ...a.facts.takes.map((t, i) => {
-    const key = `${fk}${cls}${i || ''}`;
-    return h('button', { type: 'button', 'aria-pressed': String(on(t)), 'data-fk': cls === 'pick' && !i ? fk : key, onclick: () => { choose(t); render(cls === 'pick' && !i ? fk : key); } }, takeName(t));
+    const key = `${fk}${cls}${i || ''}`, no = gone(t);
+    return h('button', { type: 'button', 'aria-pressed': String(on(t)), 'data-fk': cls === 'pick' && !i ? fk : key, disabled: cls === 'use' && !!no, onclick: () => { choose(t); render(cls === 'pick' && !i ? fk : key); } }, takeName(t) + (no && ` · ${no}`));
   }));
   const pick = t => { if (old && old.ref === t.id) a.answers = a.answers.filter(x => x !== old); else answer(a, s.key, q, takeName(t), t.id); syncDirty(); };
   const field = area(fk, old ? old.a : '', v => { answer(a, s.key, q, v); syncDirty(); }, 2);
@@ -657,7 +711,7 @@ function markTools(t) {
 /** Quali take tenere. Nella scheda serve solo se ce ne sono altre oltre a quelle già a confronto. */
 function takePicker(d, a) {
   const takes = M.takesOf(S.project, a.refs.brano), on = a.facts.takes.map(t => t.id);
-  if (takes.length < 2 || (asks(d) && takes.length === on.length && on.length === 2)) return null;
+  if (takes.length < 2 || (asks(d) && takes.length === 2 && takes.every(t => on.includes(t.id)))) return null; // fra due sole take non c'è da scegliere
   return h('div', { class: 'hs-dy-picker', role: 'group', 'aria-label': uiText('Take da tenere nella traccia') }, ...takes.map((t, i) => {
     const has = on.includes(t.id);
     return h('button', { type: 'button', 'aria-pressed': String(has), 'data-fk': 'pick-' + t.id, disabled: (has && on.length === 1) || (!has && on.length >= MAX_TAKES), onclick: () => { pickTakes(d, a, has ? on.filter(x => x !== t.id) : [...on, t.id]); render('pick-' + t.id); } }, t.name || uiText`Take ${i + 1}`);
@@ -692,19 +746,18 @@ function entryBody(e) {
 const authorsOf = e => (e.authors || []).join(', ');
 
 function entryCard(e, last) {
-  const d = currentDraft(), writing = isDirty(d);
-  const later = D.later && D.later.docId === S.docId && D.later.entry === e.id ? D.later : null;
+  const later = D.later.get(laterKey(e.id));
   return h('li', { class: 'hs-dy-entry' + (D.fresh === e.id ? ' fresh' : ''), 'data-entry': e.id, 'data-fk': 'entry-' + e.id, tabindex: '-1' },
     h('p', { class: 'hs-dy-date' }, h('time', { datetime: e.createdAt }, when(e.createdAt)), e.modifiedAt ? uiText(' · corretta') : ''),
     authorsOf(e) ? h('p', { class: 'hs-dy-authors' }, authorsOf(e)) : null,
     ...entryBody(e),
-    later ? h('form', { class: 'hs-dy-later-form', onsubmit: ev => { ev.preventDefault(); saveLater(); } },
-      h('label', { class: 'hs-field' }, h('span', {}, uiText('Che cosa ne pensi adesso?')), area('later', later.text, v => { later.text = v; syncDirty(); }, 3)),
+    later ? h('form', { class: 'hs-dy-later-form', inert: !!later.saving, onsubmit: ev => { ev.preventDefault(); saveLater(later); } },
+      h('label', { class: 'hs-field' }, h('span', {}, uiText('Che cosa ne pensi adesso?')), area('later-' + e.id, later.text, v => { later.text = v; syncDirty(); }, 3)),
       h('div', { class: 'hs-row' }, h('button', { type: 'submit', class: 'btn btn-primary btn-sm hs-dy-primary' }, uiText('Aggiungi')),
-        btn(uiText('Annulla'), () => { D.later = null; syncDirty(); render('entry-' + e.id); })))
+        btn(uiText('Annulla'), () => { D.later.delete(laterKey(e.id)); syncDirty(); render('entry-' + e.id); })))
       : h('div', { class: 'hs-dy-actions' },
-        last ? btn(uiText('Correggi'), () => editEntry(e), { cls: 'hsw-linklike', disabled: writing, title: writing ? uiText('Prima salva o annulla la bozza in corso') : uiText('L’ultima traccia si può ancora correggere') }) : null,
-        btn(uiText('Aggiungi un ripensamento'), () => { D.later = { docId: S.docId, entry: e.id, text: '' }; render('later'); }, { cls: 'hsw-linklike', disabled: laterDirty() }),
+        last ? syncFix(btn(uiText('Correggi'), () => editEntry(e), { cls: 'hsw-linklike', id: 'hsDyFix' })) : null,
+        btn(uiText('Aggiungi un ripensamento'), () => openLater(e.id), { cls: 'hsw-linklike' }),
         h('button', { type: 'button', class: 'hs-mini hs-danger', title: uiText('Elimina la traccia'), 'aria-label': uiText`Elimina la traccia del ${when(e.createdAt)}`, html: icon('trash'), onclick: () => removeEntry(e) })));
 }
 function area(fk, value, oninput, rows = 6, placeholder = null) {
@@ -733,11 +786,12 @@ function composer(d) {
     if (said.length) d.text = [d.text.trim(), ...said].filter(Boolean).join('\n\n');
     d.attachments.splice(i, 1); syncDirty(); render('text');
   };
-  return h('form', { class: 'hs-dy-composer' + (d.attachments.some(a => isSheet(d, a)) ? ' sheet' : ''), id: 'hsDyComposer', 'aria-label': d.editing ? uiText('Correggi la traccia') : uiText('Nuova traccia'), onsubmit: e => { e.preventDefault(); save(); } },
+  // Salvando può essere da aspettare una foto: ciò che si scrivesse intanto resterebbe fuori (inert).
+  return h('form', { class: 'hs-dy-composer' + (d.attachments.some(a => isSheet(d, a)) ? ' sheet' : ''), id: 'hsDyComposer', inert: !!d.saving, 'aria-label': d.editing ? uiText('Correggi la traccia') : uiText('Nuova traccia'), onsubmit: e => { e.preventDefault(); if (!d.saving) d.saved = save(); } },
     d.editing ? h('p', { class: 'hs-dy-kicker' }, uiText('Correggi l’ultima traccia')) : null,
     ...d.attachments.map((a, i) => (isSheet(d, a) ? sheetView(d, a, () => remove(a, i)) : attachmentView(a, { draft: d, onRemove: () => remove(a, i) }))),
     text,
-    d.image ? h('div', { class: 'hs-dy-media' }, ...mediaView({ image: d.image }), h('div', { class: 'hs-row' }, btn(uiText('Cambia immagine'), () => file.click(), { cls: 'hsw-linklike' }), btn(uiText('Togli l’immagine'), () => { if (!d.image.id) URL.revokeObjectURL(d.image.url); d.image = null; syncDirty(); render('image'); }, { cls: 'hsw-linklike' }))) : null,
+    d.image ? h('div', { class: 'hs-dy-media' }, ...mediaView({ image: d.image }), h('div', { class: 'hs-row' }, btn(uiText('Cambia immagine'), () => file.click(), { cls: 'hsw-linklike' }), btn(uiText('Togli l’immagine'), () => { if (!d.image.id) URL.revokeObjectURL(d.image.url); d.image = null; d.photo = null; D.message = null; syncDirty(); render('image'); }, { cls: 'hsw-linklike' }))) : null,
     d.audio && !D.rec ? h('div', { class: 'hs-dy-media' }, ...mediaView({ audio: d.audio }), btn(uiText('Togli la nota a voce'), () => { if (!d.audio.id) URL.revokeObjectURL(d.audio.url); d.audio = null; syncDirty(); render('voice'); }, { cls: 'hsw-linklike' })) : null,
     file, toolRow(d, file),
     h('div', { class: 'hs-dy-who' }, h('label', { for: 'hsDyAuthor' }, uiText('Chi scrive')), chips, author, h('p', { class: 'hs-hint' }, uiText('Facoltativo: bastano il nome di battesimo, le iniziali o il nome del gruppo.'))),
@@ -780,14 +834,15 @@ function pickTakes(d, a, ids) {
 function say(kind, text, focus = null) { D.message = { kind, text }; render(focus); }
 /**
  * Fine di un'operazione sul diario di un documento. Se intanto se ne è aperto un altro, il cassetto che si vede non
- * la riguarda: né messaggi né cursore; solo un errore si dice, con un avviso.
+ * la riguarda: né messaggi né cursore; solo un errore si dice, con un avviso. Chi intanto si è messo a scrivere, nel
+ * cassetto o nel testo, tiene il suo cursore: le lettere seguenti andrebbero altrove.
  */
 function finish(docId, error, focus, ok = null) {
-  const here = docId === core.docs.currentId, doc = core.docs.docs.find(d => d.id === docId);
+  const doc = core.docs.docs.find(d => d.id === docId), at = document.activeElement;
   syncDirty();
-  if (here) D.message = error ? { kind: 'error', text: error } : ok;
-  else if (error && doc) core.notify('error', uiText`Diario di «${doc.title || uiText('Senza titolo')}»: ${error}`);
-  render(here ? focus : null); // anche l'altro: finché un ripensamento si salva, i suoi pulsanti sono spenti
+  if (docId !== core.docs.currentId) { if (error && doc) core.notify('error', uiText`Diario di «${doc.title || uiText('Senza titolo')}»: ${error}`); return; }
+  D.message = error ? { kind: 'error', text: error } : ok;
+  render(at && (at.matches('input, textarea') || core.editorEl.contains(at)) ? null : focus);
 }
 
 /** Ridisegna il cassetto; focus: chiave (data-fk) del controllo su cui tornare. */
@@ -817,10 +872,10 @@ export function render(focus = null) {
       n ? h('button', { type: 'button', class: 'hs-mini', id: 'hsDyPrint', title: uiText('Stampa o salva in PDF'), 'aria-label': uiText('Stampa o salva in PDF'), html: sicon('print'), onclick: printDiary }) : null,
       h('button', { type: 'button', class: 'hs-mini', id: 'hsDyClose', title: uiText('Chiudi il diario'), 'aria-label': uiText('Chiudi il diario'), html: sicon('close'), onclick: () => closeDiary() })),
     h('p', {}, uiText('Lascia una traccia di questo momento.')));
-  el.setAttribute('aria-busy', String(!arrived));
-  if (!arrived) { // il documento è cambiato, il suo diario sta arrivando: di quello di prima non resta nulla
+  el.setAttribute('aria-busy', String(!arrived && !unread()));
+  if (!arrived) { // il documento è cambiato, il suo diario sta arrivando (o non si legge): di quello di prima non resta nulla
     const writing = el.contains(document.activeElement);
-    el.replaceChildren(head, h('div', { class: 'hs-dy-body' }, h('p', { class: 'hs-dy-empty hs-dy-wait', role: 'status' }, uiText('Apro il diario di questo documento…'))));
+    el.replaceChildren(head, h('div', { class: 'hs-dy-body' }, unread() ? unreadBox() : h('p', { class: 'hs-dy-empty hs-dy-wait', role: 'status' }, uiText('Apro il diario di questo documento…'))));
     if (writing) el.focus({ preventScroll: true }); // chi stava scrivendo qui: le lettere seguenti non devono finire nel foglio, né valere come scorciatoie
     return;
   }
@@ -862,7 +917,7 @@ let shown = '';
 export function refreshDiary() {
   const p = S.project;
   // Il progetto di un altro documento, o lo stesso riletto, arriva sempre dopo un'attesa: allora si ridisegna comunque.
-  const now = JSON.stringify([D.open, !!S.recorder].concat(ready() ? [S.docId, S.view, S.asideTab, S.noteFocus, S.selected, S.resolved.brani.length, p.selectedTakes, p.takes.map(t => [t.id, t.name]), p.diary.map(e => [e.id, e.modifiedAt, (e.later || []).length])] : []));
+  const now = JSON.stringify([D.open, !!S.recorder, unread()].concat(ready() ? [S.docId, S.view, S.asideTab, S.noteFocus, S.selected, S.resolved.brani.length, p.selectedTakes, p.takes.map(t => [t.id, t.name]), p.diary.map(e => [e.id, e.modifiedAt, (e.later || []).length])] : []));
   if (now === shown) { refreshTools(); return; }
   shown = now;
   render();
@@ -883,6 +938,9 @@ export function openDiary(kind = null, id = null) {
   D.open = true;
   // Il cassetto si apre e aspetta il progetto. Senza il soggetto: la vista può mostrare ancora il documento di prima.
   if (!ready()) { D.early = core.docs.currentId; render(); return; }
+  // La traccia di prima si sta ancora salvando (aspetta una foto): questo soggetto apre quella dopo. Se non si salva, resta lei.
+  const before = kind && currentDraft();
+  if (before && before.saving) { before.saved.then(() => { if (ready() && S.docId === before.docId && currentDraft() !== before) openDiary(kind, id); }); render(); return; }
   let at = null;
   if (kind) {
     D.message = null;
@@ -1024,8 +1082,8 @@ export function buildDiary() {
   let timer = null;
   document.addEventListener('selectionchange', () => { if (!D.open || S.view !== 'scrittura') return; clearTimeout(timer); timer = setTimeout(refreshTools, 200); });
   // Documenti eliminati: con il documento se ne vanno anche la bozza e le immagini in memoria.
-  document.addEventListener('hsw:docdeleted', e => { const d = D.drafts.get(e.detail.id); if (d) dropDraft(d); if (D.later && D.later.docId === e.detail.id) D.later = null; if (prefs().no[e.detail.id]) setPrefs(p => { delete p.no[e.detail.id]; }); syncDirty(); });
-  document.addEventListener('hsw:alldeleted', () => { for (const d of [...D.drafts.values()]) dropDraft(d); D.later = null; if (Object.keys(prefs().no).length) setPrefs(p => { p.no = {}; }); syncDirty(); });
+  document.addEventListener('hsw:docdeleted', e => { const d = D.drafts.get(e.detail.id); if (d) dropDraft(d); for (const [k, l] of D.later) if (l.docId === e.detail.id) D.later.delete(k); if (prefs().no[e.detail.id]) setPrefs(p => { delete p.no[e.detail.id]; }); syncDirty(); });
+  document.addEventListener('hsw:alldeleted', () => { for (const d of [...D.drafts.values()]) dropDraft(d); D.later.clear(); if (Object.keys(prefs().no).length) setPrefs(p => { p.no = {}; }); syncDirty(); });
 }
 /** Si lascia un documento: gli ascolti e gli indirizzi locali erano suoi (le bozze restano). */
 export function leaveDiaryDoc() {

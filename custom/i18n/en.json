@@ -2022,5 +2022,21 @@
   "Diario di «{0}»: {1}": "Journal of “{0}” · {1}",
   "Progetto NON esportato: hai lasciato «{0}» prima che fosse pronto.": "Project NOT exported. You left “{0}” before it was ready.",
   "Il progetto di questo documento sta arrivando: riprova fra un momento": "This document’s project is still loading. Try again in a moment",
-  "hai lasciato il documento prima che fosse pronta": "you left the document before it was ready"
+  "hai lasciato il documento prima che fosse pronta": "you left the document before it was ready",
+  "Progetto non letto": "Unreadable project",
+  "Il browser non riesce a leggere il progetto di questo documento.": "The browser can’t read this document’s project.",
+  "Il testo c’è, e puoi continuare a scriverlo. Partitura, registrazioni, montaggio e diario restano come sono: finché non si leggono, VoceVersa non scrive nulla al loro posto.": "Your text is here and you can keep writing. The score, recordings, editing and journal stay as they are. VoceVersa writes nothing in their place until they can be read.",
+  "Se non basta riprovare, chiudi il browser e riaprilo. Per andare avanti intanto, copia il testo in un documento nuovo.": "If trying again isn’t enough, close and reopen the browser. To keep working in the meantime, copy the text into a new document.",
+  "Riprova": "Try again",
+  "Riprovo…": "Trying again…",
+  "il browser non riesce a leggere il progetto di questo documento": "the browser can’t read this document’s project",
+  "Il browser non riesce a leggere il progetto di questo documento: puoi scrivere il testo; brani, registrazioni e diario non cambiano.": "The browser can’t read this document’s project. You can write the text. Passages, recordings and journal don’t change.",
+  "Il browser non riesce a leggere il progetto di questo documento": "The browser can’t read this document’s project",
+  "il browser non riesce a leggere il suo progetto": "the browser can’t read its project",
+  "Registrazione non salvata": "Recording not saved",
+  "Registrazioni non salvate": "Recordings not saved",
+  "Documento «{0}».": "Document “{0}”.",
+  "Scarica le registrazioni": "Download recordings",
+  "{0} La traccia non è ancora salvata: salvala così com’è, oppure riprova.": "{0} The entry isn’t saved yet. Save it as it is, or try again.",
+  "ora in un altro brano": "now in another passage"
 }

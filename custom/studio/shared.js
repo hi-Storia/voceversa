@@ -10,10 +10,13 @@ import * as A from './audio.js';
 export const HSW = window.HSW;
 export const core = HSW && HSW.core;
 
+/** Nessun brano: prima che il progetto arrivi, o quando non si legge. */
+export const noBrani = () => ({ brani: [], orphans: [], free: [], freeWords: 0, text: '', marks: [], notes: [] });
+
 export const S = {
   project: null,
   docId: null,
-  resolved: { brani: [], orphans: [], free: [], freeWords: 0, text: '', marks: [], notes: [] },
+  resolved: noBrani(),
   // ancoraggi: testo di riferimento, ultima selezione, istantanee per annulla/ripeti
   track: { docId: null, base: '', hint: null, snaps: new Map() },
   opening: null,         // documento aperto che aspetta il suo progetto (vedi trackOpen)
@@ -53,7 +56,7 @@ export const S = {
 };
 
 /** Collegamenti fra moduli, impostati da studio.js. */
-export const hooks = { refresh() {}, setView() {}, renderScore() {}, drawMargin() {}, renderNotes() {}, drawNotes() {}, followNotes() {},
+export const hooks = { refresh() {}, reload() {}, setView() {}, renderScore() {}, drawMargin() {}, renderNotes() {}, drawNotes() {}, followNotes() {},
   // Diario (diary.js): accanto a ciò che si ha davanti, mai mentre si registra.
   diaryLink: () => null, diaryInvite: () => null, diaryStory: () => null, diaryMoment() {}, chooseTake() {}, diaryCites: () => false, diaryBusy: () => false, diaryQuiet() {}, renderDiary() {} };
 
@@ -132,6 +135,25 @@ export function blankGuide({ id, title, lead, steps, actions = [], extra = null 
     actions.length ? h('div', { class: 'hs-blank-actions' }, ...actions) : null,
     extra);
 }
+/**
+ * Il progetto del documento che si vede non si legge (unread): lo dicono il pannello di Scrittura e il Diario, al posto
+ * di ciò che mostrerebbero. Nulla si perde da solo: si riprova, e intanto si scrive.
+ */
+export function unreadBox() {
+  const retry = h('button', { type: 'button', class: 'btn btn-primary btn-sm', 'data-fk': 'retry', onclick: async () => {
+    const place = retry.closest('#hsAside, #hsDiary');
+    retry.disabled = true;
+    retry.textContent = uiText('Riprovo…');
+    await hooks.reload();
+    const again = unread() && place && place.querySelector('.hs-unread button');
+    if (again) again.focus({ preventScroll: true });
+  } }, uiText('Riprova'));
+  return h('div', { class: 'hs-form-guard hs-unread', role: 'group', 'aria-label': uiText('Progetto non letto') },
+    h('p', {}, uiText('Il browser non riesce a leggere il progetto di questo documento.')),
+    h('p', { class: 'hs-hint' }, uiText('Il testo c’è, e puoi continuare a scriverlo. Partitura, registrazioni, montaggio e diario restano come sono: finché non si leggono, VoceVersa non scrive nulla al loro posto.')),
+    h('p', { class: 'hs-hint' }, uiText('Se non basta riprovare, chiudi il browser e riaprilo. Per andare avanti intanto, copia il testo in un documento nuovo.')),
+    h('div', { class: 'hs-row' }, retry));
+}
 export const CUE_COLOR = { effetto: '#D99A2B', ambiente: '#5BA8C2', pausa: '#6B8EA3', interpretazione: '#8B6FC0', respiro: '#8B6FC0' };
 export const TRACK_LABEL = { voce: uiText('Voce'), effetti: uiText('Effetti'), ambienti: uiText('Ambienti') };
 
@@ -199,9 +221,11 @@ export async function loadBuffers(tl) {
 // per cui è stato chiesto: se nel frattempo si cambia documento, non si
 // salva il progetto sbagliato e non si perde la modifica.
 let saveQueue = Promise.resolve();
+const lastSave = new Map(); // docId → l'ultimo salvataggio chiesto per quel documento
 export function persist(project = S.project) {
   if (!project) return saveQueue;
   const job = saveQueue.then(() => saveProject(project));
+  lastSave.set(project.docId, job);
   // L'indicatore "Salvato nel browser" aspetta la conferma di IndexedDB.
   HSW.trackSave(uiText('Partitura e montaggio'), job).catch(() => {});
   saveQueue = job.catch(() => {});
@@ -226,6 +250,8 @@ async function saveProject(project) {
   }
 }
 export const flushSaves = () => saveQueue;
+/** I salvataggi di un documento chiesti fin qui sono finiti, riusciti o no (quelli degli altri possono essere ancora in coda). */
+export const savesOf = async docId => { try { await lastSave.get(docId); } catch (e) { /* già detto da saveProject */ } };
 
 // ------------------------------------------------------------------ ancoraggi
 // Gli intervalli dei brani (project.anchors) sono posizioni nel testo lineare
@@ -313,10 +339,24 @@ export const waiting = () => !!S.opening && S.opening.docId === core.docs.curren
 /** Il progetto in memoria è del documento che si vede, e segue il suo testo? Aprendone un altro, finché non arriva il suo, è ancora quello di prima. */
 export const ready = () => !!S.project && S.project.docId === core.docs.currentId && !waiting();
 
+/**
+ * Il progetto del documento che si vede c'è, forse, ma il browser non è riuscito a leggerlo (loadDocProject). Si continua
+ * ad aspettarlo: uno vuoto al suo posto, al primo salvataggio, lo sostituirebbe.
+ */
+export const unread = () => waiting() && !!S.opening.unread;
+
 const arrivals = []; // chi aspetta (whenReady)
 export const arrived = () => { for (const go of arrivals.splice(0)) go(); };
-/** Aspetta che il documento che si vede abbia il suo progetto (e ciò che chiede ok). Se intanto se ne apre un altro, aspetta quello. */
-export async function whenReady(ok = ready) { while (!ok()) await new Promise(go => arrivals.push(go)); }
+/**
+ * Aspetta che il documento che si vede abbia il suo progetto (e ciò che chiede ok). Se intanto se ne apre un altro, aspetta
+ * quello; se non si legge finisce con un errore, perché potrebbe non arrivare mai.
+ */
+export async function whenReady(ok = ready) {
+  while (!ok()) {
+    if (unread()) throw new Error(uiText('il browser non riesce a leggere il progetto di questo documento'));
+    await new Promise(go => arrivals.push(go));
+  }
+}
 /**
  * Il progetto su cui scrivere ciò che si è preparato aspettando. Di solito è quello dato; ma se intanto si è lasciato il
  * documento, e magari ci si è tornati, il progetto è stato riletto: scritta sul primo, la modifica (o ciò che si è fatto

@@ -147,6 +147,14 @@ export async function currentStored(page) {
   return d.docs.find(x => x.id === d.currentId);
 }
 
+/** Un clic del mouse dov'è il pulsante, acceso o spento che sia, appena nessun avviso lo copre. */
+export async function press(page, button) {
+  await button.scrollIntoViewIfNeeded();
+  await expect.poll(() => button.evaluate(b => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }), { timeout: 15_000 }).toBe(true);
+  const r = await button.boundingBox();
+  await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+}
+
 /** Esegue l'azione e restituisce { name, path, buffer } del file scaricato. */
 export async function download(page, action) {
   const [dl] = await Promise.all([page.waitForEvent('download'), action()]);

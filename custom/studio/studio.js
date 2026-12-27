@@ -7,17 +7,17 @@ import { uiText } from './i18n.js';
 // · montage (montaggio) · library (biblioteca) · mp3 (esportazione MP3)
 // · diary (diario di lavoro).
 
-import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, whenReady, latest, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
+import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, savesOf, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, setAsideTab } from './notes.js';
 import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
 import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
-import { openExportDialog, closeExportDialog, openCredits, notYet } from './export.js';
+import { openExportDialog, closeExportDialog, openCredits, notReady } from './export.js';
 import { loadUserSamples, closeLibrary, ask } from './library.js';
 import { exportProject, readProject, exportCollection, inspectArchive, EXTENSION } from './archive.js';
 import { buildDiary, refreshDiary as renderDiary, leaveDiaryDoc, stopVoice, quiet as diaryQuiet, diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryDirty, diaryCount, diaryLabel } from './diary.js';
 
-Object.assign(hooks, { renderNotes, drawNotes, followNotes, updateStatusInfo, refresh, setView, renderScore, drawMargin, sampleById, allSamples, createDemo, openScore, exportProjectFile, printScore, openCredits, onSamplesChanged,
+Object.assign(hooks, { renderNotes, drawNotes, followNotes, updateStatusInfo, refresh, reload: () => loadDocProject(), setView, renderScore, drawMargin, sampleById, allSamples, createDemo, openScore, exportProjectFile, printScore, openCredits, onSamplesChanged,
   diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryQuiet, renderDiary, chooseTake });
 /** Titoli o informazioni dei materiali cambiati: si ridisegna la vista (i riferimenti non cambiano). */
 function onSamplesChanged() {
@@ -88,6 +88,7 @@ async function purgeOldAudio() {
 let started = false; // catalogo e suoni propri caricati: senza, il progetto non si può mostrare
 async function loadDocProject() {
   trackOpen(); // da subito, prima di ogni attesa: il testo si può già scrivere
+  if (S.opening) S.opening.unread = false; // non si era letto: si riprova
   leaveDiaryDoc(); renderDiary(); // e il Diario del documento lasciato non è più lì, né da leggere né da correggere
   closeExportDialog(); // il titolo era il suo, l'audio sarebbe dell'altro
   // Mentre Studio stesso crea un documento (archivio, esempio) il progetto
@@ -105,11 +106,15 @@ async function loadDocProject() {
   S.ops = { undo: [], redo: [] }; S.ghosts = {}; S.splitting = null; S.scoreFocus = null; S.caretBrano = null; S.followed = null; S.formGuard = null; S.editingBase = null; S.editingNote = null; S.noteFocus = null;
   trackStop();
   renderDiary(); // riaprendo lo stesso documento: ciò che si facesse adesso andrebbe sul progetto che si sta lasciando
-  let p = null;
-  try { p = await store.getProject(docId); } catch (e) { console.warn('[Studio]', e); }
+  let p = null, failed = false;
+  // Tornando subito su un documento, la sua ultima modifica può essere ancora in coda: si rileggerebbe la versione di
+  // prima, che al salvataggio seguente prenderebbe il posto di quella nuova.
+  await savesOf(docId);
+  try { p = await store.getProject(docId); } catch (e) { failed = true; console.warn('[Studio]', e); }
   // Un altro cambio di documento è arrivato nel frattempo: questa risposta è vecchia.
   if (token !== S.loadToken || core.docs.currentId !== docId) return;
   S.docId = docId;
+  if (failed) { showUnread(); return; }
   // Scrittura, Registrazione e Montaggio sono sempre disponibili. Un documento
   // senza dati di Studio riceve un progetto vuoto, solo in memoria: viene
   // salvato quando contiene qualcosa (vedi saveProject). I progetti chiusi
@@ -132,14 +137,7 @@ async function loadDocProject() {
     if (r.lost.length) core.notify('warning', uiText`${r.lost.length === 1 ? uiText('Un brano non è stato ritrovato') : r.lost.length + uiText(' brani non sono stati ritrovati')} con certezza nel testo (modificato altrove): materiali conservati, ricollegali dalla Partitura.`);
   }
   trackReset();
-  S.selected = null;
-  S.editingCue = null;
-  S.timeline = null;
-  S.seek = 0;
-  S.lastStatus = null;
-  S.montage.fitted = false;
-  S.montage.status = null;
-  resetMontageHistory();
+  freshDoc();
   resolve();
   // Identificativi senza intervallo né materiali (nulla da recuperare): si
   // tolgono all'apertura. I brani non ritrovati (lost) restano, da ricollegare.
@@ -154,6 +152,34 @@ async function loadDocProject() {
   refresh();
   if (S.lastSel) followCaret(); // il cursore era già nel testo: il pannello va al suo brano
   await openNextView();
+}
+
+/** Delle viste, ciò che valeva per il documento di prima. */
+function freshDoc() {
+  S.selected = null;
+  S.editingCue = null;
+  S.timeline = null;
+  S.seek = 0;
+  S.lastStatus = null;
+  S.montage.fitted = false;
+  S.montage.status = null;
+  resetMontageHistory();
+}
+/**
+ * Il progetto del documento aperto non si legge. Che cosa contenga non si sa: in memoria non ce n'è nessuno, così niente
+ * viene scritto al suo posto. Il documento continua ad aspettarlo (gli intervalli seguono ciò che si scrive), il pannello
+ * lo dice e lascia riprovare; chi aspettava, invece, smette (whenReady).
+ */
+function showUnread() {
+  S.opening.unread = true;
+  S.project = null;
+  S.resolved = noBrani();
+  freshDoc();
+  if (nextView) { const { done } = nextView; nextView = null; done(); }
+  showScorePanel(true);
+  refresh();
+  core.notify('error', uiText('Il browser non riesce a leggere il progetto di questo documento: puoi scrivere il testo; brani, registrazioni e diario non cambiano.'));
+  arrived();
 }
 
 let nextView = null; // vista scelta mentre si aspettava il progetto: { v, done }
@@ -178,7 +204,10 @@ function markViews() {
 async function setView(v) {
   // Il progetto di questo documento non è ancora arrivato: la scelta vale appena c'è (l'ultima, se sono
   // più di una) e intanto il pulsante lo mostra. Chi aspetta setView riprende a vista cambiata.
-  if (!S.project || waiting()) return new Promise(done => { nextView = { v, done }; markViews(); });
+  if (!S.project || waiting()) {
+    if (unread()) { if (v === S.view) return; loadDocProject(); } // non si era letto: chiedere una vista vale come «Riprova»
+    return new Promise(done => { nextView = { v, done }; markViews(); });
+  }
   if (S.recorder) { core.notify('warning', uiText('Interrompi prima la registrazione')); return; }
   // Una modifica non salvata della Partitura: prima si decide (salvare o scartare).
   if (v !== S.view && hasDrafts()) { const name = { registrazione: uiText('Registrazione'), montaggio: uiText('Montaggio'), scrittura: uiText('Scrittura') }[v]; return guardDrafts(() => setView(v), uiText`passare a ${name}`); }
@@ -252,7 +281,7 @@ function showScorePanel(open) {
   if (!open) clearMargin();
 }
 function setScorePanel(open, { remember = true } = {}) {
-  if (remember) {
+  if (remember && !unread()) { // aperto o chiuso sull'avviso: non è una scelta sulla Partitura
     const p = panelPrefs(); p[core.docs.currentId] = open; // non S.docId: finché il progetto non arriva è ancora il documento di prima
     try { localStorage.setItem(PANEL_KEY, JSON.stringify(p)); } catch (e) { /* preferenza non essenziale */ }
   }
@@ -265,7 +294,8 @@ HSW.setScorePanel = open => setScorePanel(open);
 /** Barra di stato: in Registrazione e Montaggio informazioni pertinenti invece di righe e parole. */
 function updateStatusInfo() {
   const el = $('#hsStatusInfo');
-  if (!el || !S.project) return;
+  if (!el) return;
+  if (!S.project) { el.textContent = ''; return; }
   const brani = S.resolved.brani;
   if (S.view === 'registrazione') {
     const done = brani.filter(b => M.selectedTake(S.project, b.id)).length;
@@ -281,7 +311,7 @@ function refresh() {
   if (!on) S.view = 'scrittura';
   document.body.dataset.hsStudioView = S.view;
   markViews();
-  if (!on) { clearMargin(); return; }
+  if (!on) { clearMargin(); renderScore(); updateStatusInfo(); renderDiary(); return; }
   // Ogni ridisegno parte dallo stato attuale del testo e del progetto
   // (un'operazione del pannello non deve mostrare risultati vecchi).
   if (S.view === 'scrittura') resolve();
@@ -301,13 +331,15 @@ let asked = 0; // esportazioni chieste: se una aspetta ancora il progetto e se n
 /**
  * Un file si prepara sul progetto del documento che si vede. Se deve ancora arrivare lo si aspetta, e il pulsante
  * Esporta lo mostra: quello in memoria è di un altro documento, e la domanda sul diario conterebbe le sue tracce.
- * ok: che cos'altro si aspetta. false se intanto si è chiesta un'altra esportazione.
+ * ok: che cos'altro si aspetta. false se intanto si è chiesta un'altra esportazione. Se il progetto non si legge si
+ * riprova, e se non riesce ancora finisce con un errore: un file con il solo testo sembrerebbe completo.
  */
 async function exportReady(ok = ready) {
   const mine = ++asked, b = $('#hswExportBtn');
   if (!ok()) {
     b.setAttribute('aria-busy', 'true');
-    await whenReady(ok);
+    if (unread()) loadDocProject();
+    try { await whenReady(ok); } catch (e) { if (mine !== asked) return false; b.removeAttribute('aria-busy'); throw e; }
     if (mine !== asked) return false;
   }
   b.removeAttribute('aria-busy');
@@ -349,7 +381,7 @@ function diaryChoice(n) {
 }
 async function exportProjectFile() {
   const { id, title } = core.docs.current;
-  if (!await exportReady()) return;
+  try { if (!await exportReady()) return; } catch (e) { core.notify('error', uiText('Progetto NON esportato: ') + e.message); return; }
   const doc = core.docs.current; // la domanda, il contenuto e il nome del file sono di questo, anche se poi se ne apre un altro
   if (doc.id !== id) { core.notify('warning', uiText`Progetto NON esportato: hai lasciato «${title || uiText('Senza titolo')}» prima che fosse pronto.`); return; }
   let diary = false;
@@ -371,16 +403,16 @@ async function exportProjectFile() {
 
 const today = () => new Date().toLocaleDateString(uiText('it-IT'), { day: 'numeric', month: 'long', year: 'numeric' });
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-/** Riga di un elenco con casella: titolo e dettaglio. */
-function pickRow(name, value, title, detail, checked = true) {
+/** Riga di un elenco con casella: titolo e dettaglio. off: non si può scegliere. */
+function pickRow(name, value, title, detail, off = false) {
   return h('label', { class: 'hs-pick-row' },
-    h('input', { type: 'checkbox', name, value, checked }),
+    h('input', { type: 'checkbox', name, value, checked: !off, disabled: off }),
     h('span', { class: 'hs-pick-text' }, h('strong', {}, title), detail ? h('span', { class: 'hs-hint' }, detail) : null));
 }
 /** Caselle con «Tutti / nessuno». */
 function pickList(name, rows) {
   const list = h('div', { class: 'hs-pick-list', role: 'group' }, ...rows);
-  const all = on => { for (const c of list.querySelectorAll('input[type=checkbox]')) c.checked = on; };
+  const all = on => { for (const c of list.querySelectorAll('input[type=checkbox]:enabled')) c.checked = on; };
   return h('div', { class: 'hs-pick' },
     h('p', { class: 'hs-pick-tools' }, h('button', { type: 'button', class: 'hsw-linklike', onclick: () => all(true) }, uiText('Tutti')), ' · ',
       h('button', { type: 'button', class: 'hsw-linklike', onclick: () => all(false) }, uiText('nessuno'))), list);
@@ -393,13 +425,15 @@ const picked = (root, name) => [...root.querySelectorAll(`input[name="${name}"]:
  */
 async function exportCollectionFile() {
   // Anche ciò che si sta aggiungendo: il documento è già nell'elenco, il suo progetto e il suo diario non ancora.
-  if (!await exportReady(() => ready() && !S.adopting)) return;
+  if (!await exportReady(() => (ready() || unread()) && !S.adopting)) return;
   if (hasDrafts()) { guardDrafts(() => exportCollectionFile(), uiText('esportare una raccolta')); return; }
   const docs = core.docs.docs.slice();
   if (!docs.length) { core.notify('info', uiText('Non ci sono documenti in questo browser.')); return; }
-  const projects = new Map((await store.listProjects()).map(p => [p.docId, p]));
+  // Letti uno alla volta: se il browser non riesce con uno (null), si vede quale e gli altri si possono esportare.
+  const projects = new Map(await Promise.all(docs.map(async d => [d.id, d.id === S.docId ? S.project : await store.getProject(d.id).catch(() => null)])));
   const rows = docs.map(d => {
-    const p = d.id === S.docId ? S.project : projects.get(d.id);
+    const p = projects.get(d.id);
+    if (p === null) return pickRow('hsCollDoc', d.id, d.title || uiText('Senza titolo'), uiText('il browser non riesce a leggere il suo progetto'), true);
     const brani = p ? Object.keys(p.brani || {}).length : 0, takes = p ? (p.takes || []).length : 0;
     return pickRow('hsCollDoc', d.id, d.title || uiText('Senza titolo'), brani ? `${plural(brani, uiText('brano'), uiText('brani'))} · ${plural(takes, 'take', 'take')}` : uiText('solo testo'));
   });
@@ -409,7 +443,7 @@ async function exportCollectionFile() {
     h('label', { class: 'hs-pick-title' }, h('span', {}, uiText('Titolo')), name),
     pickList('hsCollDoc', rows)
   ];
-  const pages = docs.reduce((sum, d) => sum + diaryCount(d.id === S.docId ? S.project : projects.get(d.id)), 0);
+  const pages = docs.reduce((sum, d) => sum + diaryCount(projects.get(d.id)), 0);
   const choice = pages ? diaryChoice(pages) : null;
   if (choice) body.push(choice.row);
   const root = h('div', {}, ...body);
@@ -749,7 +783,7 @@ async function createDemo(kind = 'semplice') {
 function registerExports() {
   HSW.exportSections.push(() => {
     resolve();
-    const late = !ready() && notYet;
+    const late = notReady();
     const brani = late ? [] : S.resolved.brani;
     const voices = brani.filter(b => M.selectedTake(S.project, b.id)).length;
     const noAudio = late || (!brani.length ? uiText('Serve almeno un brano: aprilo dalla Partitura in Scrittura')
@@ -821,7 +855,9 @@ async function init() {
   };
   HSW.privacyExtra = async () => {
     const u = await store.usage();
-    const pages = (await store.listProjects()).reduce((sum, p) => sum + diaryCount(p), 0);
+    // Se un progetto non si legge non si legge nemmeno l'elenco: si conta su quelli che si leggono.
+    const all = await store.listProjects().catch(() => Promise.all(core.docs.docs.map(d => store.getProject(d.id).catch(() => null))));
+    const pages = all.reduce((sum, p) => sum + diaryCount(p), 0);
     const diary = pages ? uiText` Il diario contiene <strong>${diaryLabel(pages)}</strong>: anche questo resta nel browser e viene eliminato insieme ai documenti.` : '';
     if (!u.recordings) return diary;
     const mb = u.bytes / 1048576;

@@ -578,6 +578,9 @@ body[data-hs-studio-view="montaggio"] #hsStatusInfo { display: inline; }
 .hs-form-guard { padding: 8px 10px; border-radius: 10px; background: #FFF6E5; border: 1px solid #F2BD4B; }
 .hs-form-guard p { margin: 0 0 4px; font: 700 12.5px/1.35 var(--hs-font); color: #7A4A00; }
 .hs-form-guard .hs-row { margin: 4px 0 0; }
+.hs-unread { padding: 14px 16px; border-radius: 14px; } /* il progetto non si legge: al posto di Partitura, Appunti e Diario */
+.hs-unread p { margin: 0 0 8px; font-size: 13.5px; }
+.hs-unread .hs-hint { font-size: 12.5px; font-weight: 500; line-height: 1.5; }
 .hs-clear-opt { margin: 8px 0; align-items: flex-start; font-size: 13.5px; }
 .hs-clear-opt input { margin-top: 3px; }
 #hsBranoMenu { width: 320px; }
@@ -1943,6 +1946,9 @@ body[data-hs-studio-view="montaggio"].hs-mix-msg #hsStatusInfo { display: none; 
 .hs-dy-later-form .hs-row { margin: 8px 0 0; }
 .hs-dy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .hs-dy-actions .hs-mini { margin-left: auto; }
+.hs-dy-actions [aria-disabled=true] { opacity: .55; cursor: default; }
+.hs-diary form[inert] { animation: hs-dy-saving .2s .4s forwards; } /* solo se il salvataggio si fa aspettare (una foto) */
+@keyframes hs-dy-saving { to { opacity: .6; } }
 .hs-dy-empty { margin: 4px 0 14px; font-size: 13px; color: var(--hs-muted); }
 .hs-dy-wait { animation: hs-dy-wait 0s .3s both; } /* il progetto arriva quasi sempre prima: l'attesa si dice solo se dura */
 @keyframes hs-dy-wait { from { opacity: 0; } }

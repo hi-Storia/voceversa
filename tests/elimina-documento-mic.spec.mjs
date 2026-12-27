@@ -87,6 +87,29 @@ for (const stopped of [false, true]) {
   });
 }
 
+test('la take si sta scrivendo, si elimina il documento e la scrittura non riesce: non la si offre da scaricare', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => { // la scrittura della voce dura finché il test non la fa fallire
+    const { put } = IDBObjectStore.prototype;
+    IDBObjectStore.prototype.put = function (...args) {
+      const r = put.apply(this, args);
+      const wait = () => { window.__writing = true; if (window.__fail) this.transaction.abort(); else this.count().onsuccess = wait; };
+      if (this.name === 'audio') wait();
+      return r;
+    };
+  });
+  await recBtn(page).click();
+  await expect.poll(() => recorder(page), { timeout: 10_000 }).toBe('registra');
+  await page.keyboard.press('Shift+Space');
+  await page.waitForFunction(() => window.__writing);
+  await deleteDoc(page, PIAZZA);
+  await page.evaluate(() => { window.__fail = true; });
+  await projectLoaded(page);
+  await page.waitForTimeout(900);
+  await expect(page.locator('#hsAsk')).toHaveCount(0);
+  expect([await withoutDoc(page), await microphones(page)]).toEqual([[], 0]);
+});
+
 for (const [what, title] of [['eliminare', PIAZZA], ['cambiare documento', '']]) {
   test(`il microfono si apre dopo (il browser chiede il permesso), ${what} intanto: non si registra un brano che non c'è più`, async ({ page }) => {
     await start(page);

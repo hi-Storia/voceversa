@@ -492,22 +492,25 @@ for (const [how, change, gone] of [
   ['con un altro suono', page => editCue(page, 1, STEPS, f => f.locator('select[name=sample]').selectOption('porta-legno'))],
   ['in un’altra posizione', page => editCue(page, 1, STEPS, f => f.locator('input[name=hs-position][value=fine]').check())]
 ]) {
-  test(`indicazione ${how}: Annulla e Ripeti rimettono il montaggio com’era quando l’hanno tolto, non quello di allora`, async ({ page }) => {
-    await demo(page);
-    const id = await cueId(page, STEPS);
-    const volume = async () => (await cueState(page, id))[2];
-    await mixGain(page, id, -6);
-    await change(page);
-    expect(await volume()).toBe(gone ? null : 0);
-    if (!gone) await mixGain(page, id, -12);
-    await undo(page);
-    expect(await volume()).toBe(-6);
-    await mixGain(page, id, -9);
-    await redo(page);
-    expect(await volume()).toBe(gone ? null : -12);
-    await undo(page);
-    expect(await volume()).toBe(-9);
-  });
+  // Anche se la prima versione non aveva ancora regolazioni: quelle date alla seconda sono solo sue.
+  for (const first of [-6, 0]) {
+    test(`indicazione ${how}${first ? '' : ', mai regolata prima'}: Annulla e Ripeti rimettono il montaggio com’era quando l’hanno tolto, non quello di allora`, async ({ page }) => {
+      await demo(page);
+      const id = await cueId(page, STEPS);
+      const volume = async () => (await cueState(page, id))[2];
+      if (first) await mixGain(page, id, first);
+      await change(page);
+      expect(await volume()).toBe(gone ? null : 0);
+      if (!gone) await mixGain(page, id, -12);
+      await undo(page);
+      expect(await volume()).toBe(first);
+      await mixGain(page, id, -9);
+      await redo(page);
+      expect(await volume()).toBe(gone ? null : -12);
+      await undo(page);
+      expect(await volume()).toBe(-9);
+    });
+  }
 }
 
 test('indicazione rimasta senza suono: cambiando solo la nota, il suo montaggio aspetta il suono nuovo', async ({ page }) => {

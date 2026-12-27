@@ -8,7 +8,7 @@ import { test, expect } from '@playwright/test';
 import { openApp, newDoc, editor, projectLoaded } from './helpers.mjs';
 import { openDemo, openScore, openBrano, studioReady, exportMenu, importVoice, view } from './studio-helpers.mjs';
 import { clickAfter, clickBefore, dragSelect } from './cupolotta.mjs';
-import { gates, hold, release } from './gates.mjs';
+import { gates, hold, release, held } from './gates.mjs';
 
 test.describe.configure({ timeout: 90_000 });
 
@@ -155,6 +155,35 @@ test('due cambi rapidi di documento, scrivendo in tutti e due: ogni progetto seg
   await choose(page, PORTO, 'La sera scendeva piano');
   sameExcept(await intervals(page), porto, [['La sera scendeva', ' piano']]);
   await expect(page.locator('.notification.warning')).toHaveCount(0);
+});
+
+test('lasciare il documento e tornarci mentre l\'ultima modifica si sta ancora salvando: è lì, e non torna indietro', async ({ page }) => {
+  await start(page, { porto: true });
+  const cues = page.locator('.hs-brano').first().locator('.hs-cue');
+  await openBrano(page, 0);
+  const all = await cues.count();
+  await hold(page, 'save');
+  await cues.first().locator('.hs-danger').click();
+  await expect(cues).toHaveCount(all - 1);
+  await expect.poll(() => held(page, 'save')).toBe(1);
+  // L'altro documento non aspetta quel salvataggio.
+  await choose(page, PORTO, 'La sera scendeva');
+  await projectLoaded(page);
+  await expect(page.locator('.hs-brano')).toHaveCount(4);
+  await choose(page, PIAZZA, 'Era una mattina');
+  await clickAfter(page, 'come tante altre'); // intanto si può scrivere
+  await page.keyboard.type(' in paese');
+  await release(page, 'save');
+  await projectLoaded(page);
+  await openBrano(page, 0);
+  await expect(cues).toHaveCount(all - 1);
+  expect(brani(await intervals(page))[0]).toContain('come tante altre in paese');
+  // Il salvataggio seguente non riporta quella eliminata.
+  await saved(page);
+  await page.reload();
+  await projectLoaded(page);
+  await openBrano(page, 0);
+  await expect(cues).toHaveCount(all - 1);
 });
 
 test('scrivere e ricaricare la pagina prima che il progetto arrivi: il brano si ritrova', async ({ page }) => {

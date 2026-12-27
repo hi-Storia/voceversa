@@ -2,8 +2,9 @@
 // interferenza con la registrazione dei brani.
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
-import { openApp, track, download } from './helpers.mjs';
+import { openApp, newDoc, projectLoaded, selectDocByTitle, track, download, press, recordNotices, notices } from './helpers.mjs';
 import { openDemo, view, exportMenu, idbCount } from './studio-helpers.mjs';
+import { gates, hold, release, held } from './gates.mjs';
 
 const recording = page => page.evaluate(() => { const r = window.HSW.studioApi.state.recorder; return !!r && !r.counting; });
 const streams = page => page.evaluate(async () => (await import(new URL('custom/studio/audio.js', document.baseURI).href)).activeStreams());
@@ -110,6 +111,58 @@ for (const locks of [true, false]) {
   });
 }
 
+test('nota a voce in una bozza ancora vuota: «Correggi» non la cancella, né mentre si registra né mentre si chiude', async ({ page }) => {
+  await gates(page);
+  await openApp(page);
+  await openDemo(page);
+  await page.locator('#hsDiaryBtn').click();
+  await page.locator('#hsDyText').fill('Prima traccia');
+  await page.locator('#hsDySave').click();
+  const fix = page.getByRole('button', { name: 'Correggi', exact: true }), msg = page.locator('#hsDyMsg');
+  await expect(fix).toHaveAttribute('aria-disabled', 'false');
+  await page.locator('#hsDyNew').click();
+  await voice(page);
+  await expect(fix).toHaveAttribute('aria-disabled', 'true');
+  await press(page, fix);
+  await expect(msg).toHaveText('Prima salva o annulla la bozza in corso.');
+  await expect(page.locator('#hsDyVoiceStop')).toBeFocused();
+  expect(await streams(page)).toBe(1); // si registra ancora
+  // Fermata: finché il browser non la chiude non si vede, ma c'è già.
+  await hold(page, 'decode');
+  await page.locator('#hsDyVoiceStop').click();
+  await expect.poll(() => held(page, 'decode')).toBeGreaterThan(0);
+  await expect(fix).toHaveAttribute('aria-disabled', 'true');
+  await press(page, fix);
+  await expect(page.locator('.hs-dy-kicker')).toHaveCount(0);
+  await release(page, 'decode');
+  await expect(page.locator('.hs-dy-composer audio')).toBeVisible();
+  await expect(page.locator('#hsDyText')).toHaveValue('');
+  await page.locator('#hsDySave').click();
+  await expect(page.locator('.hs-dy-entry')).toHaveCount(2);
+  await expect(page.locator('.hs-dy-entry').first().locator('audio')).toBeVisible();
+  expect(await streams(page)).toBe(0);
+});
+
+test('nota a voce fermata cambiando ambiente e «Salva» premuto subito: la traccia aspetta la sua nota', async ({ page }) => {
+  await gates(page);
+  await openApp(page);
+  await openDemo(page);
+  await page.locator('#hsDiaryBtn').click();
+  await page.locator('#hsDyText').fill('Con la voce');
+  await voice(page);
+  await hold(page, 'decode');
+  await view(page, 'registrazione');
+  await expect.poll(() => held(page, 'decode')).toBeGreaterThan(0);
+  await page.locator('#hsDySave').click();
+  await expect(page.locator('#hsDySave')).toHaveText('Salvo…');
+  await release(page, 'decode');
+  await expect(page.locator('.hs-dy-entry')).toHaveText([/Con la voce/]);
+  await expect(page.locator('.hs-dy-entry audio')).toBeVisible();
+  const [e] = await page.evaluate(() => JSON.parse(JSON.stringify(window.HSW.studioApi.state.project.diary)));
+  expect(e.audio.duration).toBeGreaterThan(0.8);
+  expect((await idbCount(page)).audio).toBe(1);
+});
+
 test('mentre si registra un brano il diario si fa da parte, poi torna con la bozza', async ({ page }) => {
   await openApp(page);
   await openDemo(page);
@@ -128,6 +181,34 @@ test('mentre si registra un brano il diario si fa da parte, poi torna con la boz
   await expect(page.locator('#hsDyText')).toHaveValue('Prima di leggere');
 });
 
+test('nota a voce che non riesce mentre la traccia si salva, e intanto si è cambiato documento: un avviso solo', async ({ page }) => {
+  await recordNotices(page);
+  await openApp(page);
+  await openDemo(page, 'articolato');
+  await newDoc(page);
+  await openDemo(page);
+  await page.locator('#hsDiaryBtn').click();
+  await page.locator('#hsDyText').fill('La frase resta');
+  await page.evaluate(() => { // il registratore del browser si guasta mentre chiude la nota, quando lo dice il test
+    MediaRecorder.prototype.stop = function () { window.__break = () => { this.onerror({ error: new Error('guasto simulato') }); this.onstop(); }; };
+  });
+  await voice(page);
+  await view(page, 'registrazione');
+  await page.waitForFunction(() => window.__break);
+  await page.locator('#hsDySave').click();
+  await expect(page.locator('#hsDySave')).toHaveText('Salvo…');
+  await selectDocByTitle(page, 'Temporale sul porto');
+  await projectLoaded(page);
+  await page.evaluate(() => window.__break());
+  const said = async () => (await notices(page)).filter(n => n.includes('Nota a voce non riuscita'));
+  await expect.poll(said).not.toEqual([]);
+  await page.waitForTimeout(300);
+  expect(await said()).toEqual([expect.stringMatching(/Diario di «Una mattina in piazza.*guasto simulato\. La traccia non è ancora salvata/)]);
+  expect(await streams(page)).toBe(0);
+  await selectDocByTitle(page, 'Una mattina in piazza');
+  await expect(page.locator('#hsDyText')).toHaveValue('La frase resta');
+  await expect(page.locator('.hs-dy-entry')).toHaveCount(0);
+});
 test('nota a voce e registrazione del brano si escludono; cambiare ambiente la ferma e la conserva', async ({ page }) => {
   await openApp(page);
   await openDemo(page);

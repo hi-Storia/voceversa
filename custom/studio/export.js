@@ -10,7 +10,7 @@ import { uiText } from './i18n.js';
 // I crediti accompagnano il file audio (metadati e file .txt), non solo il
 // progetto: necessari per le licenze CC BY e CC BY-SA.
 
-import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, compose, loadBuffers, download, allSamples, sampleById, HSW, ready } from './shared.js';
+import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, compose, loadBuffers, download, allSamples, sampleById, HSW, ready, unread } from './shared.js';
 import { measure } from './loudness.js';
 import { NATURE, licenseText, missingInfo, PROVENANCE, openLibrary } from './library.js';
 import { ensureNormalization, measureBuffer, fmtLufs, fmtTp } from './post.js';
@@ -210,10 +210,13 @@ function materialsNotice(tl) {
       lostClips.length ? h('li', {}, uiText`${lostClips.length === 1 ? uiText('1 suono aggiunto a mano') : lostClips.length + uiText(' suoni aggiunti a mano')} senza materiale (da un archivio di allora, non si sentiranno; si recuperano dalla scheda Composizione): ${list(lostClips, f => `«${f.label || f.missingSound}»`)}.`) : null));
 }
 
-/** Finché il progetto non arriva, brani e voci in memoria sono del documento di prima: il file ne avrebbe l'audio, con il titolo di quello che si vede. */
-export const notYet = uiText('Il progetto di questo documento sta arrivando: riprova fra un momento');
+/**
+ * Perché non si può ancora esportare, o niente. Finché il progetto non arriva, brani e voci in memoria sono del documento
+ * di prima: il file ne avrebbe l'audio, con il titolo di quello che si vede. Se non si legge, non ce ne sono.
+ */
+export const notReady = () => (ready() ? '' : unread() ? uiText('Il browser non riesce a leggere il progetto di questo documento') : uiText('Il progetto di questo documento sta arrivando: riprova fra un momento'));
 export function openExportDialog({ change, setStatus, profile: initial = null }) {
-  if (!ready()) { core.notify('info', notYet); return; }
+  if (!ready()) { core.notify('info', notReady()); return; }
   closeExportDialog();
   const doc = core.docs.current;
   const muted = M.TRACKS.filter(t => M.trackGain(S.project.mix, t) === 0);

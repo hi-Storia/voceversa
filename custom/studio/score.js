@@ -21,7 +21,7 @@ import { uiText } from './i18n.js';
 // Ogni operazione sulla segmentazione si annulla dal pannello o con Ctrl+Z
 // nel foglio (finché il testo non è cambiato dopo l'operazione).
 
-import { S, HSW, $, h, core, sicon, icon, CUE_COLOR, M, AN, persist, resolve, previewSample, hooks, debounce, anchorsChanged, observeSelection, editorKey, textModel } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, CUE_COLOR, M, AN, persist, resolve, previewSample, hooks, debounce, anchorsChanged, observeSelection, editorKey, textModel, unread, unreadBox } from './shared.js';
 import { openLibrary } from './library.js';
 
 const POSITION_LABEL = { inizio: uiText('All\'inizio del brano'), fine: uiText('Alla fine del brano'), prima: uiText('Prima del brano'), dopo: uiText('Dopo il brano') };
@@ -890,6 +890,7 @@ export { renderScoreSoon };
 export function renderScore() {
   if (S.asideTab === 'appunti') { if (pointerInPanel) { pendingRender = true; return; } hooks.renderNotes(); return; }
   const el = $('#hsScore');
+  if (el && unread()) { el.replaceChildren(unreadBox()); return; }
   if (!el || !S.project) return;
   if (pointerInPanel) { pendingRender = true; return; }
   const { brani, free, freeWords } = S.resolved;
@@ -1474,8 +1475,9 @@ function saveCue(b, c, old, k) {
   const prevCue = S.project.cues.find(x => x.id === out.id) || null;
   const clip = 'c-' + out.id, soundOf = x => x.sample || ''; // «nessun suono»: vuoto dal modulo, assente dal Montaggio
   const sameSound = prevCue && soundOf(prevCue) === soundOf(out);
-  // Se cambia il suono, il tipo o la posizione, il vecchio taglio (o la sincronizzazione) non ha più senso.
-  const dropEdit = prevCue && S.project.edits[clip] && (!sameSound || prevCue.type !== out.type || (prevCue.position || 'inizio') !== (out.position || 'inizio'));
+  // Se cambia il suono, il tipo o la posizione, il vecchio taglio (o la sincronizzazione) non ha più senso: ognuna delle
+  // due versioni ha il suo montaggio, anche se la prima non ne aveva ancora (quello dato alla seconda resterebbe alla prima).
+  const dropEdit = prevCue && (!sameSound || prevCue.type !== out.type || (prevCue.position || 'inizio') !== (out.position || 'inizio'));
   // Una modifica che non cambia il suono non lo riguarda: Annulla e Ripeti lasciano quello di adesso, anche scelto o tolto dopo nel Montaggio.
   const keepSound = sameSound && M.CUE_TYPES[t].sound && (M.CUE_TYPES[prevCue.type] || {}).sound;
   const verb = prevCue ? uiText('modificata') : uiText('aggiunta');

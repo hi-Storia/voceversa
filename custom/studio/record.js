@@ -5,10 +5,11 @@ import { uiText } from './i18n.js';
 // Le registrazioni originali non vengono mai modificate: volume, tagli e
 // dissolvenze si applicano nel montaggio.
 
-import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, latest } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, latest, download } from './shared.js';
 import { cueSummary } from './score.js';
 import { notesOfBrano } from './notes.js';
 import { measureBuffer } from './post.js';
+import { ask } from './library.js';
 import { HOT, classifyLevel, analyzeTake, trimProposal } from './levels.js';
 
 const STEP = 0.05;     // un valore di livello ogni 50 ms
@@ -181,6 +182,7 @@ export function renderRecord() {
   hooks.renderDiary();
 }
 
+const sessionFile = i => `take-${i.letter}-${i.created}.wav`;
 /** Ultime take della registrazione consecutiva: salvate davvero, o no. */
 function sessionLine() {
   const s = S.recSession;
@@ -190,7 +192,7 @@ function sessionLine() {
     s.done && !s.items.every(i => i.ok) ? h('strong', {}, uiText('Sessione conclusa con errori: ')) : null,
     ...items.map(i => h('span', { class: 'hs-sess-item ' + (i.ok ? 'hs-ok' : i.pending ? 'hs-pending' : 'hs-warn'), 'data-brano': i.letter },
       i.pending ? uiText`Salvo ${i.letter}…` : i.ok ? uiText`✓ ${i.letter} salvato (${num(i.duration, 1)} s)` : uiText`⚠ ${i.letter} non salvato: ${i.error}`,
-      i.url ? h('a', { class: 'hs-linkbtn', href: i.url, download: `take-${i.letter}-${i.created}.wav` }, uiText(' Scarica la registrazione')) : null)),
+      i.url ? h('a', { class: 'hs-linkbtn', href: i.url, download: sessionFile(i) }, uiText(' Scarica la registrazione')) : null)),
     s.items.length > items.length ? h('span', { class: 'hs-hint' }, uiText` (${s.items.length} take in questa sessione)`) : null);
 }
 
@@ -754,7 +756,7 @@ function queueSegment(rec, seg, segPromise) {
     const r = await saveTake(s.blob, { brano: seg.brano, hash: seg.hash, text: seg.text, source: 'microfono', mime: 'audio/wav', name: '', project: rec.project, input: rec.settings, quiet: true });
     item.pending = false;
     if (r && r.take) { item.ok = true; item.duration = r.duration; }
-    else { item.error = (r && r.error) || uiText('errore'); if (r && r.blob) item.url = URL.createObjectURL(r.blob); }
+    else { item.error = (r && r.error) || uiText('errore'); if (r && r.blob) { item.blob = r.blob; item.url = URL.createObjectURL(r.blob); } }
     refreshSession();
     if (rec.project === S.project && S.view === 'registrazione' && !(S.recorder === rec && S.recorder.switching)) refreshAfterSave();
   });
@@ -816,6 +818,7 @@ export async function stopRecording() {
       const ok = s.items.filter(i => i.ok), bad = s.items.filter(i => !i.ok);
       const msg = uiText`Sessione conclusa: ${ok.length ? (ok.length === 1 ? uiText('una take salvata') : uiText`${ok.length} take salvate`) + ` (${ok.map(i => i.letter).join(', ')})` : uiText('nessuna take salvata')}` + (bad.length ? uiText`; non salvate: ${bad.map(i => `${i.letter} (${i.error})`).join(', ')}.` : '.');
       if (rec.project === S.project) setStatus(msg, bad.length ? 'warn' : 'ok', S.selected);
+      else if (bad.some(i => i.blob)) offerTakes(rec.project, msg, bad.filter(i => i.blob).map(i => [i.blob, sessionFile(i)]));
       else core.notify(bad.length ? 'warning' : 'success', msg);
     }
     return;
@@ -825,8 +828,20 @@ export async function stopRecording() {
   renderIfVisible(rec.project);
   await saveTake(blob, { brano: rec.brano, hash: rec.hash, text: rec.text, source: 'microfono', mime: rec.mime, name: '', project: rec.project, input: rec.settings });
 }
+/** Registrazione è aperta sul documento di questo progetto? (anche se intanto il progetto è stato riletto) */
+const visible = project => S.view === 'registrazione' && !!S.project && S.project.docId === project.docId;
 /** Ridisegna solo se la vista mostra ancora il progetto a cui si riferisce l'operazione. */
-const renderIfVisible = (project = S.project) => { if (S.view === 'registrazione' && S.project && S.project.docId === project.docId) renderRecord(); }; // anche se intanto il progetto è stato riletto
+const renderIfVisible = (project = S.project) => { if (visible(project)) renderRecord(); };
+/**
+ * Registrazioni non salvate, quando non si ha più davanti la Registrazione del loro documento: si è cambiato documento o
+ * vista, o il suo progetto non si legge. L'avviso accanto al copione non lo vedrebbe nessuno, e la voce si perderebbe.
+ * files: [[contenuto, nome]].
+ */
+async function offerTakes(project, text, files) {
+  const { title } = core.docs.docs.find(d => d.id === project.docId) || {};
+  if (await ask({ firm: true, title: files.length === 1 ? uiText('Registrazione non salvata') : uiText('Registrazioni non salvate'), text: [title ? h('p', {}, uiText`Documento «${title}».`) : null, h('p', {}, text)].filter(Boolean),
+    ok: files.length === 1 ? uiText('Scarica la registrazione') : uiText('Scarica le registrazioni'), cancel: uiText('Chiudi') })) for (const [blob, name] of files) download(blob, name);
+}
 
 export async function importTakeFile(file) {
   const b = S.resolved.brani.find(x => x.id === S.importFor) || S.resolved.brani.find(x => x.id === S.selected);
@@ -876,11 +891,16 @@ async function saveTake(blob, { brano, hash, text, source, mime, name, project =
     store.requestPersistence();
   } catch (e) {
     project.takes = project.takes.filter(t => t.id !== take.id);
+    store.deleteAudio(audioId).catch(() => {}); // senza la sua take non lo citerebbe nessuno
+    if (gone()) return dropped;
     if (quiet) return { error: uiText('scrittura non riuscita (') + (e.message || e.name) + ')', blob };
-    renderIfVisible(project);
-    const s = setStatus(uiText('La take NON è stata salvata (') + (e.message || e.name) + uiText('). Scaricala per non perderla.'), 'error', brano);
-    const a = h('a', { class: 'btn btn-secondary btn-sm', href: URL.createObjectURL(blob), download: `take-${Date.now()}.${/ogg/.test(mime) ? 'ogg' : /wav/.test(mime) ? 'wav' : /mp4|m4a/.test(mime) ? 'm4a' : 'webm'}` }, uiText('Scarica la registrazione'));
-    if (s) s.append(' ', a);
+    const why = uiText('La take NON è stata salvata (') + (e.message || e.name) + uiText('). Scaricala per non perderla.');
+    const file = `take-${Date.now()}.${/ogg/.test(mime) ? 'ogg' : /wav/.test(mime) ? 'wav' : /mp4|m4a/.test(mime) ? 'm4a' : 'webm'}`;
+    if (visible(project)) {
+      renderRecord();
+      const s = setStatus(why, 'error', brano);
+      if (s) s.append(' ', h('a', { class: 'btn btn-secondary btn-sm', href: URL.createObjectURL(blob), download: file }, uiText('Scarica la registrazione')));
+    } else offerTakes(project, why, [[blob, file]]);
     return { error: e.message || e.name, blob };
   }
   if (quiet) return { take, duration: buffer.duration };
@@ -972,6 +992,7 @@ async function refreshInputs() {
 }
 
 export function chooseTake(branoId, takeId) {
+  if (!M.takesOf(S.project, branoId).some(t => t.id === takeId)) return; // chiesta da una scheda del Diario, dove una take eliminata resta
   S.project.selectedTakes[branoId] = takeId;
   persist();
   renderRecord();

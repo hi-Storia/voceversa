@@ -2,8 +2,8 @@
 // (Impostazioni → Diario): ogni soggetto ha la sua scheda a passi, sempre diversa dal foglio
 // libero; gli inviti compaiono nel loro momento e si possono ignorare per sempre.
 import { test, expect } from '@playwright/test';
-import { openApp, track, openSettings } from './helpers.mjs';
-import { openDemo, view, importVoice, studioState } from './studio-helpers.mjs';
+import { openApp, track, openSettings, press, projectLoaded } from './helpers.mjs';
+import { openDemo, view, importVoice, studioState, timeline } from './studio-helpers.mjs';
 import { torre, addNote, openNotes } from './appunti-doc.mjs';
 import { dragSelect } from './cupolotta.mjs';
 
@@ -187,6 +187,89 @@ test('confronto fra due letture: scelta a memoria, punto segnato, take da usare'
   expect(a.answers).toEqual([
     { key: 'scelta', q: 'Quale ti sembra riuscita meglio, prima di riascoltare?', a: 'seconda', ref: two.id },
     { key: 'perche', q: 'Quale usi, e che cosa fa capire?', a: 'Si sente la paura.' }]);
+});
+
+test('confronto con una take eliminata dopo: resta come ricordo, ma non si può mettere nel montaggio', async ({ page }) => {
+  await openApp(page);
+  await openDemo(page);
+  await sheets(page, true);
+  await view(page, 'registrazione');
+  await importVoice(page, 0, 440, 1, 'prima.wav');
+  await importVoice(page, 0, 520, 2, 'seconda.wav');
+  await page.locator('[data-diary=take]').click();
+  await step(page, 'scelta').locator('button', { hasText: 'prima' }).click();
+  await page.locator('#hsDyClose').click();
+  await page.locator('.hs-take').first().getByRole('button', { name: 'Elimina la take' }).click();
+  await page.locator('#confirmOk').click();
+  await expect(page.locator('.hs-take')).toHaveCount(1);
+  await page.locator('#hsDiaryBtn').click();
+
+  const use = step(page, 'perche').locator('.use button'), chosen = async () => { const { project } = await studioState(page); return [project.takes.length, project.takes[0].id === project.selectedTakes[project.takes[0].brano]]; };
+  await expect(use).toHaveText(['prima · eliminata dopo', 'seconda']);
+  await expect(use.first()).toBeDisabled();
+  await expect(use.last()).toHaveAttribute('aria-pressed', 'true');
+  await press(page, use.first());
+  expect(await chosen()).toEqual([1, true]);
+  // Neanche se la scelta arriva da altrove: del brano si usa solo una sua take.
+  await page.evaluate(async () => { const { state: S } = window.HSW.studioApi; (await import(new URL('custom/studio/record.js', document.baseURI).href)).chooseTake(S.project.takes[0].brano, 'eliminata'); });
+  expect(await chosen()).toEqual([1, true]);
+  // Il ricordo resta com'era: la scelta fatta a memoria, che si può ancora cambiare, e tutte e due le onde.
+  await expect(step(page, 'scelta').locator('button', { hasText: 'prima' })).toHaveAttribute('aria-pressed', 'true');
+  await step(page, 'scelta').locator('button', { hasText: 'seconda' }).click();
+  await step(page, 'scelta').locator('button', { hasText: 'prima' }).click();
+  await expect(step(page, 'ascolto').locator('.hs-dy-take')).toHaveCount(2);
+  await page.locator('#hsDySave').click();
+  await expect(page.locator('.hs-dy-entry .hs-dy-take')).toHaveCount(2);
+  const [{ attachments: [a] }] = await diary(page), { takes } = a.facts;
+  expect(takes.map(t => [t.name, t.wave.length > 0])).toEqual([['prima', true], ['seconda', true]]);
+  expect(a.answers).toEqual([{ key: 'scelta', q: 'Quale ti sembra riuscita meglio, prima di riascoltare?', a: 'prima', ref: takes[0].id }]);
+  await page.reload();
+  await projectLoaded(page);
+  expect(await chosen()).toEqual([1, true]);
+  const voice = (await timeline(page)).clips.find(c => c.kind === 'voce');
+  expect([!!voice.source, voice.duration]).toEqual([true, 2]);
+});
+
+test('confronto con una delle due take eliminata: se ne può aggiungere un’altra, e ciò che si era segnato resta', async ({ page }) => {
+  await openApp(page);
+  await openDemo(page);
+  await sheets(page, true);
+  await view(page, 'registrazione');
+  for (const [i, name] of ['prima', 'seconda', 'terza'].entries()) await importVoice(page, 0, 440 + 80 * i, 1, name + '.wav');
+  await page.locator('[data-diary=take]').click();
+  const names = step(page, 'ascolto').locator('.hs-dy-take-name');
+  await expect(names).toHaveText([/prima/, /terza/]); // quella in uso e la più recente
+  await step(page, 'scelta').locator('button', { hasText: 'prima' }).click();
+  await page.locator('#hsDyClose').click();
+  await page.locator('.hs-take').first().getByRole('button', { name: 'Elimina la take' }).click();
+  await page.locator('#confirmOk').click();
+  await expect(page.locator('.hs-take')).toHaveCount(2);
+  await page.locator('#hsDiaryBtn').click();
+  await page.locator('.hs-dy-composer').getByRole('group', { name: 'Take da tenere nella traccia' }).getByRole('button', { name: 'seconda' }).click();
+  await expect(names).toHaveText([/prima.*eliminata dopo/, /seconda/, /terza/]);
+  await expect(step(page, 'scelta').locator('button', { hasText: 'prima · eliminata dopo' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('confronto con le take passate a un altro brano: lo dice, e non le mette nel montaggio di uno che non c’è più', async ({ page }) => {
+  await openApp(page);
+  await openDemo(page);
+  await sheets(page, true);
+  await view(page, 'registrazione');
+  await importVoice(page, 1, 440, 1, 'prima.wav');
+  await importVoice(page, 1, 520, 2, 'seconda.wav');
+  await page.locator('[data-diary=take]').click();
+  await step(page, 'perche').locator('textarea').fill('Si sente la paura.');
+  await page.locator('#hsDyClose').click();
+  await view(page, 'scrittura');
+  await page.locator('.hs-brano').nth(1).locator('.hs-brano-menu-btn').click();
+  await page.locator('#hsBranoMenu [data-brano-op=merge-prev]').click();
+  await expect(page.locator('.hs-brano')).toHaveCount(2);
+  await page.locator('#hsDiaryBtn').click();
+  const use = step(page, 'perche').locator('.use button');
+  await expect(use).toHaveText(['prima · ora in un altro brano', 'seconda · ora in un altro brano']);
+  await expect(use.first()).toBeDisabled();
+  await expect(step(page, 'ascolto').locator('.hs-dy-play')).toHaveCount(2); // si riascoltano ancora
+  await expect(step(page, 'perche').locator('textarea')).toHaveValue('Si sente la paura.');
 });
 
 test('dalla scheda al foglio e ritorno: le risposte diventano testo, poi tornano al loro posto', async ({ page }) => {

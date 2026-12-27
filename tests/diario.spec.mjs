@@ -198,6 +198,33 @@ test('take allegate: una copia con le onde, che resta quando la take viene elimi
   expect(t.errors).toEqual([]);
 });
 
+test('take eliminata mentre la sua copia è nella bozza: scegliendone un’altra non se ne va', async ({ page }) => {
+  await openApp(page);
+  await openDemo(page);
+  await view(page, 'registrazione');
+  for (const [i, name] of ['prima', 'seconda', 'terza'].entries()) await importVoice(page, 1, 440 + 80 * i, 1, name + '.wav');
+  await page.locator('[data-diary=take]').click();
+  const kept = page.locator('.hs-dy-composer .hs-dy-take-name');
+  await expect(kept).toHaveText([/prima/, /terza/]);
+  await page.locator('#hsDyClose').click();
+  await page.locator('.hs-take').first().getByRole('button', { name: 'Elimina la take' }).click();
+  await page.locator('#confirmOk').click();
+  await expect(page.locator('.hs-take')).toHaveCount(2);
+  await page.locator('#hsDiaryBtn').click();
+  await page.locator('.hs-dy-picker button', { hasText: 'seconda' }).click();
+  await expect(kept).toHaveText([/prima.*eliminata dopo/, /seconda/, /terza/]);
+  await page.locator('.hs-dy-picker button', { hasText: 'terza' }).click();
+  await expect(kept).toHaveText([/prima.*eliminata dopo/, /seconda/]);
+  // Neanche allegando di nuovo la lettura dalla Registrazione: si aggiornano solo le take che ci sono.
+  await page.locator('[data-diary=take]').click();
+  await expect(kept).toHaveText([/prima.*eliminata dopo/, /seconda/, /terza/]);
+  await page.locator('.hs-dy-picker button', { hasText: 'terza' }).click();
+  await page.locator('#hsDySave').click();
+  await expect(page.locator('.hs-dy-entry .hs-dy-wave')).toHaveCount(2);
+  const [{ attachments: [a] }] = await storedDiary(page);
+  expect(a.facts.takes.map(t => [t.name, t.wave.length])).toEqual([['prima', 220], ['seconda', 220]]);
+});
+
 test('appunto e testo selezionato si allegano come copia; l’appunto poi può cambiare', async ({ page }) => {
   await torre(page);
   await addNote(page, { word: 'embrici', question: 'Che cosa sono gli embrici?', status: 'verificato', answer: 'Tegole piatte.', source: 'Vocabolario' });

@@ -135,15 +135,18 @@ export async function updateUserSample(id, patch) {
   await loadUserSamples();
 }
 
-/** Piccola finestra di conferma con due scelte; risolve true / false. */
-export function ask({ title, text, ok, cancel = uiText('Annulla'), danger = false }) {
+/**
+ * Piccola finestra di conferma con due scelte; risolve true / false. firm: un clic fuori non la chiude (compare da sola,
+ * mentre si fa altro, e chiuderla per sbaglio farebbe perdere qualcosa).
+ */
+export function ask({ title, text, ok, cancel = uiText('Annulla'), danger = false, firm = false }) {
   return new Promise(resolve => {
     const back = document.activeElement;
     // Alla chiusura il fuoco torna dov'era (per esempio nella Biblioteca), così Esc e Tab continuano a funzionare.
     const close = v => { dlg.remove(); if (back && back.isConnected && back.focus) back.focus({ preventScroll: true }); else { const lib = $('#hsLibrary .modal-content'); if (lib) { lib.tabIndex = -1; lib.focus({ preventScroll: true }); } } resolve(v); };
     const okBtn = h('button', { type: 'button', class: 'btn ' + (danger ? 'btn-danger' : 'btn-primary'), id: 'hsAskOk', onclick: () => close(true) }, ok);
     const dlg = h('div', { class: 'modal open hs-ask', id: 'hsAsk', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'hsAskTitle', 'aria-describedby': 'hsAskText' },
-      h('div', { class: 'modal-backdrop', onclick: () => close(false) }),
+      h('div', { class: 'modal-backdrop', onclick: () => { if (!firm) close(false); } }),
       h('div', { class: 'modal-content' },
         h('div', { class: 'modal-header' }, h('h3', { id: 'hsAskTitle' }, title)),
         h('div', { class: 'modal-body' }, h('div', { id: 'hsAskText', class: 'hs-ask-text' }, ...(Array.isArray(text) ? text : [h('p', {}, text)]))),

@@ -22,7 +22,7 @@ import { uiText } from './i18n.js';
 // incompatibili chiede di salvare o scartare; ogni operazione si annulla dal
 // pannello o con Ctrl+Z nel foglio, nella stessa cronologia della Partitura.
 
-import { S, $, h, core, icon, M, resolve, hooks } from './shared.js';
+import { S, $, h, core, icon, M, resolve, hooks, unread, unreadBox } from './shared.js';
 import { excerpt, plural, revealText, selection, operate, setAnchor, undoStrip, draftDialog, guardDraft, wordAt, rangeRects, leaveForm } from './score.js';
 
 const STATUS = M.NOTE_STATUS;
@@ -154,6 +154,7 @@ document.addEventListener('hsw:caret', () => { if (S.panelUsed) syncFollowed(); 
 // ------------------------------------------------------------------ pannello
 export function renderNotes() {
   const el = $('#hsNotes');
+  if (el && unread()) { el.replaceChildren(unreadBox()); return; }
   if (!el || !S.project || S.asideTab !== 'appunti') return;
   if (S.editingNote && !S.editingNote.isNew && !noteById(S.editingNote.id)) { S.editingNote = null; noteGuard = null; } // eliminato (annulla)
   if (S.noteFocus && !noteById(S.noteFocus)) S.noteFocus = null;

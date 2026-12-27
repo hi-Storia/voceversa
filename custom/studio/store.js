@@ -26,12 +26,20 @@ function open() {
     req.onsuccess = () => {
       const db = req.result;
       db.onversionchange = () => { db.close(); dbPromise = null; };
+      db.onclose = () => { dbPromise = null; }; // chiuso dal browser: la prossima richiesta lo riapre
       resolve(db);
     };
     req.onerror = () => { dbPromise = null; reject(req.error || new Error(uiText('apertura di IndexedDB non riuscita'))); };
     req.onblocked = () => reject(new Error(uiText('archivio locale bloccato da un\'altra scheda')));
   });
   return dbPromise;
+}
+
+/** Dalla prossima richiesta si usa un collegamento nuovo; ciò che è in corso su quello di adesso finisce. */
+function reconnect() {
+  const old = dbPromise;
+  dbPromise = null;
+  if (old) old.then(db => db.close()).catch(() => {});
 }
 
 function tx(store, mode, fn, extra = []) {
@@ -62,7 +70,20 @@ export const markDeleted = docId => { deleted.add(docId); };
 export const reopened = docId => { deleted.delete(docId); };
 const unlessDeleted = (docId, write) => (isDeleted(docId) ? Promise.reject(new Error(uiText('il documento è stato eliminato'))) : write());
 
-export const getProject = docId => tx('projects', 'readonly', s => s.get(docId));
+/**
+ * Il progetto di un documento, o niente se non ne ha uno. Una lettura non riuscita si ripete due volte, con un
+ * collegamento nuovo: quello di prima può essere stato chiuso dal browser. Se non riesce ancora l'errore arriva a chi
+ * l'ha chiesta, che non deve scambiarlo per «nessun progetto»: ne salverebbe uno vuoto al posto di quello vero.
+ */
+export async function getProject(docId) {
+  for (const wait of [250, 1000, 0]) {
+    try { return await tx('projects', 'readonly', s => s.get(docId)); } catch (e) {
+      if (!wait) throw e;
+      reconnect();
+      await new Promise(go => setTimeout(go, wait));
+    }
+  }
+}
 // Anche durante Annulla la traccia e i suoi allegati devono tornare insieme.
 export const putProject = (project, files = []) => unlessDeleted(project.docId, () => tx('projects', 'readwrite', s => {
   for (const file of files) s.transaction.objectStore('audio').put(file);
