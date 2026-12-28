@@ -17,7 +17,7 @@ import { loadUserSamples, closeLibrary, ask } from './library.js';
 import { exportProject, readProject, exportCollection, inspectArchive, EXTENSION } from './archive.js';
 import { buildDiary, refreshDiary as renderDiary, leaveDiaryDoc, stopVoice, quiet as diaryQuiet, diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryDirty, diaryUnsaved, diaryCount, diaryLabel, draftFiles } from './diary.js';
 
-Object.assign(hooks, { renderNotes, drawNotes, followNotes, updateStatusInfo, refresh, reload: () => loadDocProject(), setView, renderScore, drawMargin, sampleById, allSamples, createDemo, openScore, exportProjectFile, printScore, openCredits, onSamplesChanged,
+Object.assign(hooks, { renderNotes, drawNotes, followNotes, updateStatusInfo, refresh, reload: () => loadDocProject(), setView, renderScore, drawMargin, sampleById, allSamples, createDemo, openScore, exportProjectFile, audioReady, printScore, openCredits, onSamplesChanged,
   diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryQuiet, renderDiary, chooseTake });
 /** Titoli o informazioni dei materiali cambiati: si ridisegna la vista (i riferimenti non cambiano). */
 function onSamplesChanged() {
@@ -856,17 +856,33 @@ async function addDemo(kind) {
 // ------------------------------------------------------------------ menu Esporta
 // Due sezioni accanto a «Documento»: il prodotto sonoro finito e il progetto
 // da cui si continua a lavorare. Ogni voce dice perché non è disponibile.
+/**
+ * Si può preparare l'audio: ci sono anche le voci e i suoni che stanno entrando nel documento. Senza, nel file mancherebbero o ci
+ * sarebbero ancora quelli di prima; e la finestra, che si apre dopo, elenca ciò che manca davvero. false se intanto si è lasciato
+ * il documento, o si è chiesta un'altra esportazione.
+ */
+async function audioReady() {
+  if (!ready()) return true; // non si può ancora: è la finestra a dire perché
+  const { id } = core.docs.current, no = uiText('Esportazione non riuscita: ');
+  try { if (!await exportReady(id)) return false; } catch (e) { core.notify('error', no + e.message); return false; }
+  if (core.docs.current.id === id) return true;
+  core.notify('warning', no + uiText('hai lasciato il documento prima che fosse pronta'));
+  return false;
+}
 function registerExports() {
   Object.assign(HSW, { exportProject: exportProjectFile, exportCollection: exportCollectionFile }); // anche dal pannello «I tuoi dati»
   HSW.exportSections.push(() => {
     resolve();
     const late = notReady();
     const brani = late ? [] : S.resolved.brani;
-    const voices = brani.filter(b => M.selectedTake(S.project, b.id)).length;
+    const recorded = () => S.resolved.brani.filter(b => M.selectedTake(S.project, b.id)).length, voices = late ? 0 : recorded();
+    const noVoice = uiText('Serve almeno una voce: registrala o importala in Registrazione');
     const noAudio = late || (!brani.length ? uiText('Serve almeno un brano: aprilo dalla Partitura in Scrittura')
-      : !voices ? uiText('Serve almeno una voce: registrala o importala in Registrazione') : false);
-    const audio = profile => () => {
+      : !voices && !materialsArriving(S.docId).length ? noVoice : false);
+    const audio = profile => async () => {
       if (S.view !== 'montaggio') { S.montage.status = null; }
+      if (!await audioReady()) return;
+      if (ready() && !recorded()) { core.notify('warning', noVoice); return; } // la prima voce si aspettava, ma non si è salvata
       openExportDialog({ profile, change: fn => { fn(); persist(); }, setStatus: () => {} });
     };
     return {

@@ -4,16 +4,16 @@
 // un appunto non ancora salvati. Gesti reali; ciò che c'è nei file si verifica riaprendoli in un browser vuoto.
 // La finestra della raccolta contava le tracce, e nominava le bozze, anche dei documenti tolti dall'elenco. E una voce appena
 // importata, finché la si legge e la si scrive, restava fuori dal file senza che lo si dicesse (chi registra: copie-complete-mic).
-// Lo stesso un suono scelto nel Montaggio, per un'indicazione o al posto di un materiale perduto.
+// Lo stesso un suono scelto nel Montaggio, per un'indicazione o al posto di un materiale perduto. E lo stesso l'audio, MP3 o WAV.
 import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import JSZip from 'jszip';
-import { openApp, newDoc, editor, selectDocByTitle, download, storedDocs, projectLoaded } from './helpers.mjs';
-import { demoWithVoices, view, exportMenu, studioState, openBrano, openDemo } from './studio-helpers.mjs';
+import { openApp, newDoc, editor, selectDocByTitle, download, storedDocs, projectLoaded, recordNotices, notices, openSettings } from './helpers.mjs';
+import { demoWithVoices, view, exportMenu, studioState, openBrano, openDemo, timeline, menuItem, importVoice } from './studio-helpers.mjs';
 import { addCue, form, save, clickBefore } from './cupolotta.mjs';
 import { openNotes, noteForm } from './appunti-doc.mjs';
 import { gates, hold, release, held, reading } from './gates.mjs';
-import { toneWav } from './audio-fixtures.mjs';
+import { toneWav, readWav, toneLevel } from './audio-fixtures.mjs';
 
 test.describe.configure({ timeout: 90_000 });
 
@@ -62,13 +62,17 @@ async function collected(buffer, read = inside) {
   return Object.fromEntries(await Promise.all(projects.map(async p => [p.title, await read(await zip.file(p.file).async('nodebuffer'))])));
 }
 const BELL = 'Campana da trovare';
-/** Un'indicazione della Partitura che aspetta ancora il suo suono, davanti al Montaggio. */
-async function bellToFind(page) {
+/** Un'indicazione della Partitura che aspetta ancora il suo suono. */
+async function bellCue(page) {
   await openBrano(page, 1);
   await addCue(page, 1);
   await form(page).locator('select[name=type]').selectOption('effetto');
   await form(page).locator('input[name=note]').fill(BELL);
   await save(page);
+}
+/** La stessa, davanti al Montaggio. */
+async function bellToFind(page) {
+  await bellCue(page);
   await view(page, 'montaggio');
 }
 /** Il suono di quell'indicazione nel file di un progetto: titolo e grandezza del suo audio; null se manca. */
@@ -82,6 +86,20 @@ async function choose(page, command, name, buffer) {
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator(command).click()]);
   await chooser.setFiles({ name, mimeType: 'audio/wav', buffer });
 }
+/** La finestra dell'audio, ciò che dice che manca, e il pulsante Esporta che aspetta. */
+const audio = page => page.locator('#hsExport');
+const lacking = page => page.locator('#hsExpMaterials');
+const waiting = page => page.locator('#hswExportBtn[aria-busy=true]');
+/** Il WAV che esce dalla finestra dell'audio, già aperta. */
+async function master(page) {
+  await audio(page).locator('input[value=master]').check();
+  await audio(page).locator('#hsExpCredits').uncheck();
+  const { buffer } = await download(page, () => page.locator('#hsExpGo').click());
+  await expect(audio(page)).toHaveCount(0);
+  return readWav(buffer);
+}
+/** Quanto si sente una frequenza dove suona una clip. */
+const level = (wav, { start, duration }, freq) => toneLevel(wav.left, wav.rate, freq, start + 0.1, start + Math.min(duration, 1) - 0.1);
 /** Una nuova indicazione per la voce nel brano A, scritta e non salvata. */
 async function openCue(page, note) {
   await openBrano(page, 0);
@@ -400,6 +418,184 @@ test('un materiale perduto che si sta recuperando entra nella raccolta: l’espo
   await expect(busy).toHaveCount(0);
   const found = await collected((await download(page, () => ask(page).locator('#hsAskOk').click())).buffer, bellIn);
   expect(found[OLD]).toEqual(['campana di ieri', bell.length]);
+});
+
+test('l’audio aspetta il suono che si sta importando: la finestra elenca ciò che manca davvero, e nel file c’è quello nuovo', async ({ page }) => {
+  await gates(page);
+  await openApp(page);
+  await demoWithVoices(page);
+  await view(page, 'scrittura');
+  await bellToFind(page);
+  const cue = (await studioState(page)).project.cues.find(c => c.note === BELL).id;
+  const bell = async () => (await timeline(page)).clips.find(c => c.cue === cue);
+  /** Sceglie il file e chiede subito l'audio: la finestra si apre quando la lettura, che si era fermata, finisce. */
+  const bring = async (command, name, buffer) => {
+    await hold(page, 'decode');
+    await choose(page, command, name, buffer);
+    await expect.poll(() => held(page, 'decode')).toBeGreaterThan(0);
+    await page.locator('#hsExportAudio').click();
+    await expect(waiting(page)).toBeVisible();
+    await expect(audio(page)).toHaveCount(0);
+    await release(page, 'decode');
+    await expect(audio(page)).toBeVisible();
+    await expect(waiting(page)).toHaveCount(0);
+  };
+  // Un file che non si può leggere: l'attesa finisce lo stesso, e il suono manca davvero.
+  await page.locator('.hs-missing', { hasText: BELL }).click();
+  await bring('#hsMissImport', 'appunti.wav', Buffer.alloc(400, 'non è un file audio '));
+  await expect(lacking(page)).toContainText(`1 suono da reperire (non si sentiranno): «${BELL}»`);
+  await page.keyboard.press('Escape');
+  await expect(audio(page)).toHaveCount(0);
+
+  await bring('#hsMissImport', 'campana.wav', toneWav(330, 1));
+  await expect(lacking(page)).toHaveCount(0);
+  const first = await master(page);
+  expect(level(first, await bell(), 330)).toBeGreaterThan(0.05);
+
+  // Un altro al suo posto: nel file restava quello di prima, e la finestra non diceva nulla.
+  await menuItem(page, 'hsSoundImport');
+  await bring('#hsSoundImport', 'rintocco.wav', toneWav(550, 1));
+  const second = await master(page);
+  expect(level(second, await bell(), 550)).toBeGreaterThan(0.05);
+  expect(level(second, await bell(), 330)).toBeLessThan(0.02);
+});
+
+test('l’audio aspetta una voce che si sta importando, non quella di un altro documento; lasciato il documento, la finestra non si apre', async ({ page }) => {
+  await gates(page);
+  await recordNotices(page);
+  await openApp(page);
+  await openDemo(page, 'articolato');
+  await view(page, 'registrazione');
+  await importVoice(page, 0, 440, 1);
+  await view(page, 'scrittura');
+  await newDoc(page);
+  await openDemo(page);
+  await view(page, 'registrazione');
+  /** Comincia a importare la voce del brano n: la lettura del file si ferma. */
+  const bring = async (n, buffer) => {
+    await hold(page, 'decode');
+    await page.locator('.hs-rec-item').nth(n).click();
+    await page.locator('#hsImportAudio').setInputFiles({ name: `voce-${n}.wav`, mimeType: 'audio/wav', buffer });
+    await expect.poll(() => held(page, 'decode')).toBe(1);
+  };
+  // La prima del documento: se non si può leggere non c'è nulla da esportare, altrimenti è nel file.
+  await bring(0, Buffer.alloc(400, 'non è un file audio '));
+  await exportMenu(page, 'audio-master');
+  await expect(waiting(page)).toBeVisible();
+  await release(page, 'decode');
+  await expect.poll(() => notices(page)).toContainEqual(expect.stringContaining('Serve almeno una voce'));
+  await expect(audio(page)).toHaveCount(0);
+  await bring(0, toneWav(990, 1));
+  await exportMenu(page, 'audio-master');
+  await expect(waiting(page)).toBeVisible();
+  await expect(audio(page)).toHaveCount(0);
+  await release(page, 'decode');
+  await expect(audio(page)).toBeVisible();
+  await expect(waiting(page)).toHaveCount(0);
+  const wav = await master(page), voice = (await timeline(page)).clips.find(c => c.kind === 'voce');
+  expect(level(wav, voice, 990)).toBeGreaterThan(0.05);
+
+  await bring(1, toneWav(770, 1));
+  await exportMenu(page, 'audio-voce');
+  await expect(waiting(page)).toBeVisible();
+  await selectDocByTitle(page, 'Temporale sul porto');
+  await release(page, 'decode');
+  await expect(waiting(page)).toHaveCount(0);
+  await expect.poll(() => notices(page)).toContainEqual(expect.stringContaining('hai lasciato il documento prima che fosse pronta'));
+  await expect(audio(page)).toHaveCount(0);
+
+  await bring(1, toneWav(550, 1));
+  await selectDocByTitle(page, PIAZZA);
+  await exportMenu(page, 'audio-master');
+  await expect(audio(page)).toBeVisible();
+  expect(await held(page, 'decode')).toBe(1);
+});
+
+test('una voce che non si riesce a salvare: prima si decide che cosa farne, poi si apre la finestra dell’audio o della raccolta', async ({ page }) => {
+  await gates(page);
+  await page.addInitScript(() => {
+    const { put } = IDBObjectStore.prototype;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (window.__full && this.name === 'audio') throw new DOMException('Spazio esaurito (simulato)', 'QuotaExceededError');
+      return put.apply(this, args);
+    };
+  });
+  await openApp(page);
+  await openDemo(page);
+  await view(page, 'registrazione');
+  await importVoice(page, 0, 440, 1);
+  await page.evaluate(() => { window.__full = true; });
+  for (const [key, title] of [['audio-master', 'Esporta la composizione'], ['collection', 'Esporta una raccolta']]) {
+    await hold(page, 'decode');
+    await page.locator('.hs-rec-item').nth(1).click();
+    await page.locator('#hsImportAudio').setInputFiles({ name: 'voce.wav', mimeType: 'audio/wav', buffer: toneWav(770, 1) });
+    await expect.poll(() => held(page, 'decode')).toBe(1);
+    await exportMenu(page, key);
+    await release(page, 'decode');
+    await expect(ask(page)).toContainText('Registrazione non salvata');
+    await expect(waiting(page)).toBeVisible();
+    await expect(page.locator('.modal.open')).toHaveCount(1);
+    await page.locator('#hsAskCancel').click();
+    await expect(page.locator('.modal.open')).toContainText(title);
+    await expect(waiting(page)).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.modal.open')).toHaveCount(0);
+  }
+});
+
+test('la finestra dell’audio elenca ciò che manca adesso, non all’ultima visita del Montaggio', async ({ page }) => {
+  await openApp(page);
+  await demoWithVoices(page);
+  await view(page, 'montaggio');
+  await view(page, 'scrittura');
+  await bellCue(page);
+  await exportMenu(page, 'audio-voce');
+  await expect(lacking(page)).toContainText(`1 suono da reperire (non si sentiranno): «${BELL}»`);
+});
+
+test('gli avvisi della finestra dell’audio non si coprono dove la finestra scorre, e si leggono anche nel tema scuro', async ({ page }) => {
+  await openApp(page);
+  await demoWithVoices(page);
+  await view(page, 'scrittura');
+  await bellToFind(page);
+  for (const track of ['voce', 'effetti', 'ambienti']) await page.locator(`[data-mute=${track}]`).click();
+  await openSettings(page);
+  await page.locator('.theme-swatch.sw-hi-storia-notte').click();
+  await page.keyboard.press('Escape');
+  await exportMenu(page, 'audio-master');
+  await expect(audio(page)).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 700 });
+  const written = await audio(page).locator('.hs-status.warn').evaluateAll(all => {
+    const numbers = color => color.match(/[\d.]+/g).map(Number);
+    const light = color => numbers(color).slice(0, 3).map(v => v / 255).map(v => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    return all.map(notice => {
+      const text = document.createRange();
+      text.selectNodeContents(notice);
+      const { top, bottom } = text.getBoundingClientRect();
+      const [dark, bright] = [getComputedStyle(notice).color, getComputedStyle(notice.closest('.modal-content')).backgroundColor].map(light).sort((a, b) => a - b);
+      return { top, bottom, contrast: (bright + 0.05) / (dark + 0.05) };
+    });
+  });
+  expect(written).toHaveLength(2);
+  expect(written[1].top).toBeGreaterThanOrEqual(written[0].bottom);
+  for (const { contrast } of written) expect(contrast).toBeGreaterThan(4.5);
+});
+
+test('i crediti sonori aperti da Scrittura comprendono il suono scelto dopo l’ultima visita del Montaggio', async ({ page }) => {
+  await openApp(page);
+  await openDemo(page);
+  await view(page, 'montaggio');
+  await view(page, 'scrittura');
+  await openBrano(page, 1);
+  await addCue(page, 1);
+  await form(page).locator('select[name=type]').selectOption('effetto');
+  await form(page).locator('select[name=sample]').selectOption('porta-legno');
+  await save(page);
+  await addCue(page, 1);
+  await form(page).locator('select[name=type]').selectOption('effetto');
+  await form(page).locator('.hs-browse').click();
+  await page.locator('#hsLibCredits').click();
+  await expect(page.locator('#hsCredits [data-sample=porta-legno]')).toBeVisible();
 });
 
 test('indicazione non salvata: esportando il progetto si chiede; «Annulla» la lascia com’è, «Salva e continua» la porta nel file', async ({ page, browser }) => {

@@ -427,7 +427,7 @@ function toolbar(tl, playing) {
       checksButton(tl),
       masterControl(master),
       h('button', { class: 'hs-tool' + (S.montage.popover === 'help' ? ' on' : ''), type: 'button', id: 'hsHelpBtn', title: uiText('Aiuto: come si monta, segni della timeline, scorciatoie'), 'aria-label': uiText('Aiuto del Montaggio'), 'aria-expanded': String(S.montage.popover === 'help'), 'aria-controls': 'hsHelp', html: sicon('help'), onclick: () => togglePopover('help') }),
-      h('button', { class: 'btn btn-primary btn-sm', id: 'hsExportAudio', type: 'button', 'aria-label': uiText('Esporta l\'audio'), title: uiText('Esporta la composizione: WAV master, MP3 narrazione, MP3 voce'), onclick: () => { stopPlayback(); openExportDialog({ change, setStatus: setMixStatus }); }, html: icon('download') + uiText('<span>Esporta l\'audio…</span>') })),
+      h('button', { class: 'btn btn-primary btn-sm', id: 'hsExportAudio', type: 'button', 'aria-label': uiText('Esporta l\'audio'), title: uiText('Esporta la composizione: WAV master, MP3 narrazione, MP3 voce'), onclick: async () => { stopPlayback(); if (await hooks.audioReady()) openExportDialog({ change, setStatus: setMixStatus }); }, html: icon('download') + uiText('<span>Esporta l\'audio…</span>') })),
     S.montage.popover === 'help' ? helpPopover() : S.montage.popover === 'checks' && tl.warnings.length ? checksPopover(tl) : null);
 }
 // ------------------------------------------------------------------ spazio di lavoro inferiore

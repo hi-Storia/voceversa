@@ -64,7 +64,7 @@ export function credits(tl, title) {
 export function openCredits() {
   closeCredits();
   const doc = core.docs.current;
-  const tl = S.timeline || compose();
+  const tl = compose(); // S.timeline può essere quella dell'ultima visita del Montaggio
   const cr = credits(tl, doc.title);
   const status = h('p', { class: 'hs-status', role: 'status', id: 'hsCreditsStatus' });
   const cell = (v, miss) => h('td', { class: miss ? 'hs-cr-missing' : '' }, v || (miss ? uiText('da completare') : '—'));
@@ -210,6 +210,15 @@ function materialsNotice(tl) {
       lostClips.length ? h('li', {}, uiText`${lostClips.length === 1 ? uiText('1 suono aggiunto a mano') : lostClips.length + uiText(' suoni aggiunti a mano')} senza materiale (da un archivio di allora, non si sentiranno; si recuperano dalla scheda Composizione): ${list(lostClips, f => `«${f.label || f.missingSound}»`)}.`) : null));
 }
 
+/** La voce che si sta registrando non è nel file. Se il brano ne ha già una nel file c'è quella, e la nuova andrà anche scelta. */
+function recordingNotice() {
+  const rec = S.recorder;
+  if (!rec || rec.project.docId !== S.project.docId) return null;
+  return h('p', { class: 'hs-status warn', id: 'hsExpLive' }, M.selectedTake(S.project, rec.brano)
+    ? uiText('C’è una registrazione in corso: non entra nel file, che usa la voce già scelta per quel brano. Per includerla scegli «Annulla», poi «Ferma e salva» e «Usa l’ultima».')
+    : uiText('C’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».'));
+}
+
 /**
  * Perché non si può ancora esportare, o niente. Finché il progetto non arriva, brani e voci in memoria sono del documento
  * di prima: il file ne avrebbe l'audio, con il titolo di quello che si vede. Se non si legge, non ce ne sono.
@@ -220,7 +229,7 @@ export function openExportDialog({ change, setStatus, profile: initial = null })
   closeExportDialog();
   const doc = core.docs.current;
   const muted = M.TRACKS.filter(t => M.trackGain(S.project.mix, t) === 0);
-  const tl = S.timeline || compose();
+  const tl = compose(); // S.timeline può essere quella dell'ultima visita del Montaggio
   const cr = credits(tl, doc.title);
   let profile = initial || S.montage.profile || 'narrazione';
   const title = h('input', { type: 'text', id: 'hsExpTitle', value: doc.title, maxlength: '120' });
@@ -240,6 +249,7 @@ export function openExportDialog({ change, setStatus, profile: initial = null })
         h('label', { class: 'hs-check' }, withCredits, h('span', {}, uiText('Includi i crediti dei suoni (nei metadati e in un file .txt)'))),
         S.project.post.normalize ? h('p', { class: 'hs-hint' }, uiText`Il volume finale verrà portato a ${S.project.post.target} LUFS (picco reale ≤ ${S.project.post.ceiling} dBTP).`) : h('p', { class: 'hs-hint' }, uiText('Volume finale non uniformato: puoi attivarlo in «Mix e trattamenti».')),
         muted.length ? h('p', { class: 'hs-status warn' }, uiText`Attenzione: tracce escluse dall'ascolto (mute/solo) e quindi anche dal file: ${muted.map(t => t).join(', ')}.`) : null,
+        recordingNotice(),
         materialsNotice(tl),
         cr.bySa ? h('p', { class: 'hs-status warn' }, uiText('Suoni CC BY-SA. Se condividi un adattamento, rispetta la clausola Condividi allo stesso modo e conserva i crediti. Puoi scegliere un suono CC0 in alternativa.')) : null,
         status),

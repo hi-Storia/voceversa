@@ -865,11 +865,12 @@ function syncUndecided() {
 /**
  * Registrazioni che non si è riusciti a salvare: una finestra le fa scaricare, dovunque si sia. Un avviso accanto al copione
  * non basta: sparisce cambiando brano, vista o documento, e con lui l'unico modo di riavere la voce. files: [[contenuto, nome]].
+ * Chi sta esportando aspetta anche la risposta: la sua finestra coprirebbe questa.
  */
 async function offerTakes(project, text, files) {
   const { title } = core.docs.docs.find(d => d.id === project.docId) || {};
-  if (await ask({ firm: true, title: files.length === 1 ? uiText('Registrazione non salvata') : uiText('Registrazioni non salvate'), text: [title ? h('p', {}, uiText`Documento «${title}».`) : null, h('p', {}, text)].filter(Boolean),
-    ok: files.length === 1 ? uiText('Scarica la registrazione') : uiText('Scarica le registrazioni'), cancel: uiText('Chiudi') })) for (const [blob, name] of files) download(blob, name);
+  if (await arriving(project, () => ask({ firm: true, title: files.length === 1 ? uiText('Registrazione non salvata') : uiText('Registrazioni non salvate'), text: [title ? h('p', {}, uiText`Documento «${title}».`) : null, h('p', {}, text)].filter(Boolean),
+    ok: files.length === 1 ? uiText('Scarica la registrazione') : uiText('Scarica le registrazioni'), cancel: uiText('Chiudi') }))) for (const [blob, name] of files) download(blob, name);
   for (const [blob] of files) undecided.delete(blob); // scaricata o no, si è deciso: non c'è più nulla da salvare
   syncUndecided();
 }

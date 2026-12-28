@@ -1,12 +1,13 @@
 // Esportare mentre si registra (28/12/2026; sorgente finta di Chromium). La voce in corso non è ancora nel progetto, e il file ne
 // faceva a meno senza dirlo: adesso la finestra lo dice, e dice come includerla. E chi aveva appena fermato la registrazione, o
 // l'aveva lasciata cambiando documento, aveva un file senza quella voce finché non la si era letta e scritta: adesso
-// l'esportazione la aspetta. Ciò che esce si conta nel file. Le voci importate: copie-complete.spec.mjs.
+// l'esportazione la aspetta. Ciò che esce si conta nel file. Le voci importate: copie-complete.spec.mjs. Vale anche per l'audio.
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { openApp, download, selectDocByTitle, recordNotices, notices } from './helpers.mjs';
-import { openDemo, view, exportMenu, studioState } from './studio-helpers.mjs';
+import { openDemo, view, exportMenu, studioState, importVoice, timeline } from './studio-helpers.mjs';
 import { gates, hold, release, held } from './gates.mjs';
+import { readWav, rms } from './audio-fixtures.mjs';
 
 test.describe.configure({ timeout: 90_000 });
 
@@ -111,4 +112,38 @@ test('raccolta: l’avviso dice in quale documento si registra, e c’è solo se
   const zip = await JSZip.loadAsync((await download(page, () => page.locator('#hsAskOk').click())).buffer);
   const [name] = Object.keys(zip.files).filter(n => /una-mattina/.test(n));
   expect((await voices(await zip.file(name).async('nodebuffer'))).audio).toBe(1);
+});
+
+test('l’audio di un documento in cui si registra: la finestra lo dice, e dice come includere la voce, anche se il brano ne ha già una', async ({ page }) => {
+  await start(page, false);
+  await importVoice(page, 0, 440, 1);
+  const dialog = page.locator('#hsExport'), live = page.locator('#hsExpLive');
+  await page.locator('.hs-rec-item').nth(1).click();
+  await record(page);
+  await exportMenu(page, 'audio-master');
+  await expect(live).toHaveText(`C’è una registrazione in corso: ${RULE}`);
+  await dialog.getByRole('button', { name: 'Annulla' }).click();
+  await goesOn(page);
+
+  // Fermata, si esporta subito: la finestra si apre quando la voce c'è, e nel file si sente.
+  await hold(page, 'decode');
+  await page.locator('#hsRecBtn').click();
+  await exportMenu(page, 'audio-master');
+  await expect(busy(page)).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await release(page, 'decode');
+  await expect(dialog).toBeVisible();
+  await expect(live).toHaveCount(0);
+  await page.locator('#hsExpCredits').uncheck();
+  const wav = readWav((await download(page, () => page.locator('#hsExpGo').click())).buffer);
+  const voice = (await timeline(page)).clips.filter(c => c.kind === 'voce')[1];
+  expect(rms(wav.left, wav.rate, voice.start, voice.start + voice.duration)).toBeGreaterThan(0.01);
+
+  // Il brano adesso ha la sua voce: la nuova, una volta salvata, va anche scelta.
+  await record(page);
+  await exportMenu(page, 'audio-master');
+  await expect(live).toHaveText('C’è una registrazione in corso: non entra nel file, che usa la voce già scelta per quel brano. Per includerla scegli «Annulla», poi «Ferma e salva» e «Usa l’ultima».');
+  await page.keyboard.press('Escape');
+  await page.locator('#hsRecBtn').click();
+  await expect(page.locator('#hsUseLast')).toHaveText('Usa l\'ultima');
 });

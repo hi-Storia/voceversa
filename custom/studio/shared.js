@@ -396,8 +396,8 @@ export const here = () => { const { project } = S; return () => S.project === pr
 export const tooLate = file => core.notify('warning', uiText`«${file.name}» non è stato importato: hai lasciato il documento per cui lo sceglievi.`);
 /**
  * Voci e suoni che si stanno fermando, leggendo o scrivendo: per chi li ha registrati o scelti ci sono già, ma nel loro progetto
- * entrano solo alla fine, e flushSaves non li conosce. Chi prepara un file .vove li aspetta (materialsArriving): una promessa per
- * ciascuno, di un documento o di tutti, che finisce anche se non si salvano.
+ * entrano solo alla fine, e flushSaves non li conosce. Chi esporta, un file .vove o l'audio, li aspetta (materialsArriving): una
+ * promessa per ciascuno, di un documento o di tutti, che finisce anche se non si salvano, dopo le domande che ne seguono.
  */
 const coming = new Set();
 export async function arriving({ docId }, work) {
