@@ -394,6 +394,19 @@ export const ready = () => !!S.project && S.project.docId === core.docs.currentI
 export const here = () => { const { project } = S; return () => S.project === project && ready(); };
 /** Un file scelto quando non si è più lì (here): non entra nel documento che si vede, e lo si dice. */
 export const tooLate = file => core.notify('warning', uiText`«${file.name}» non è stato importato: hai lasciato il documento per cui lo sceglievi.`);
+/**
+ * Voci e suoni che si stanno fermando, leggendo o scrivendo: per chi li ha registrati o scelti ci sono già, ma nel loro progetto
+ * entrano solo alla fine, e flushSaves non li conosce. Chi prepara un file .vove li aspetta (materialsArriving): una promessa per
+ * ciascuno, di un documento o di tutti, che finisce anche se non si salvano.
+ */
+const coming = new Set();
+export async function arriving({ docId }, work) {
+  let end;
+  const material = { docId, done: new Promise(go => { end = go; }) };
+  coming.add(material);
+  try { return await work(); } finally { coming.delete(material); end(); }
+}
+export const materialsArriving = docId => [...coming].filter(m => !docId || m.docId === docId).map(m => m.done);
 
 /**
  * Il progetto del documento che si vede c'è, forse, ma il browser non è riuscito a leggerlo (loadDocProject). Si continua

@@ -5,7 +5,7 @@ import { uiText } from './i18n.js';
 // Le registrazioni originali non vengono mai modificate: volume, tagli e
 // dissolvenze si applicano nel montaggio.
 
-import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, inTurn, writeProject, ready, here, tooLate, download } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, inTurn, writeProject, ready, here, tooLate, arriving, download } from './shared.js';
 import { cueSummary } from './score.js';
 import { notesOfBrano } from './notes.js';
 import { measureBuffer } from './post.js';
@@ -852,19 +852,6 @@ async function closeRecording(rec) {
 const own = project => ready() && S.project.docId === project.docId;
 /** Ridisegna solo se la vista mostra ancora il progetto a cui si riferisce l'operazione (anche se intanto è stato riletto). */
 const renderIfVisible = (project = S.project) => { if (S.view === 'registrazione' && S.project && S.project.docId === project.docId) renderRecord(); };
-/**
- * Voci che si stanno fermando, leggendo o scrivendo: per chi le ha registrate o scelte ci sono già, ma nel loro progetto entrano
- * solo alla fine, e flushSaves non le conosce. Chi prepara un file .vove le aspetta: una promessa per ciascuna (di un documento,
- * o di tutti), che finisce anche se la voce non si salva.
- */
-const coming = new Set();
-async function arriving({ docId }, work) {
-  let end;
-  const voice = { docId, done: new Promise(go => { end = go; }) };
-  coming.add(voice);
-  try { return await work(); } finally { coming.delete(voice); end(); }
-}
-export const voicesArriving = docId => [...coming].filter(v => !docId || v.docId === docId).map(v => v.done);
 /**
  * Voci che non si sono salvate e di cui non si è ancora deciso: audio → { docId, error }. Finché ce n'è una la barra in basso lo
  * dice, qualunque altra si salvi, e chiudendo la pagina si avvisa. Un documento eliminato si porta via le sue.

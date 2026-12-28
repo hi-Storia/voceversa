@@ -1,6 +1,7 @@
 // Blocchi per i test: su un computer lento il progetto, le registrazioni o i suoni della Biblioteca arrivano
 // dopo il testo, e intanto la persona agisce. Il ritardo lo mette il test, senza attese a tempo: uno script
 // iniziale trattiene ciò che deve arrivare e il test lo lascia andare quando vuole.
+import { expect } from '@playwright/test';
 
 /**
  * Predispone i blocchi: 'project' (consegna del progetto letto), 'focus' (cursore portato nel foglio dal core),
@@ -61,3 +62,14 @@ export const hold = (page, ...what) => page.evaluate(all => { for (const w of al
 export const release = (page, what) => page.evaluate(w => { sessionStorage.removeItem('hs-test-' + w); const g = window.__gate[w]; g.on = false; for (const go of g.queue.splice(0)) go(); }, what);
 /** Quante cose sta trattenendo. */
 export const held = (page, what) => page.evaluate(w => window.__gate[w].queue.length, what);
+/** Un file grande: sceglierlo (choose) ne comincia la lettura, che si ferma. Restituisce la funzione che la fa finire. */
+export async function reading(page, choose) {
+  await page.evaluate(() => {
+    const { arrayBuffer } = Blob.prototype;
+    delete window.__read;
+    Blob.prototype.arrayBuffer = async function () { Blob.prototype.arrayBuffer = arrayBuffer; await new Promise(go => { window.__read = go; }); return arrayBuffer.call(this); };
+  });
+  await choose();
+  await expect.poll(() => page.evaluate(() => typeof window.__read)).toBe('function');
+  return () => page.evaluate(() => window.__read());
+}

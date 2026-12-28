@@ -7,10 +7,10 @@ import { uiText } from './i18n.js';
 // · montage (montaggio) · library (biblioteca) · mp3 (esportazione MP3)
 // · diary (diario di lavoro).
 
-import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, savesOf, projectOf, unsaved, syncUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
+import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, materialsArriving, savesOf, projectOf, unsaved, syncUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey, closeScoreDialogs } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, askUnsaved, setAsideTab } from './notes.js';
-import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, voicesArriving, buildScript, chooseTake } from './record.js';
+import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
 import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
 import { openExportDialog, closeExportDialog, openCredits, notReady } from './export.js';
 import { loadUserSamples, closeLibrary, ask } from './library.js';
@@ -380,16 +380,16 @@ let asked = 0; // esportazioni chieste: se una aspetta ancora il progetto e se n
 /**
  * Un file si prepara sul progetto del documento che si vede. Se deve ancora arrivare lo si aspetta, e il pulsante
  * Esporta lo mostra: quello in memoria è di un altro documento, e la domanda sul diario conterebbe le sue tracce.
- * Si aspettano anche le voci di docId (null: di ogni documento) appena fermate o importate: senza, il file non le avrebbe.
+ * Si aspettano anche le voci e i suoni che stanno entrando in docId (null: in ogni documento): senza, il file non li avrebbe.
  * ok: che cos'altro si aspetta. false se intanto si è chiesta un'altra esportazione. Se il progetto non si legge si
  * riprova, e se non riesce ancora finisce con un errore: un file con il solo testo sembrerebbe completo.
  */
 async function exportReady(docId, ok = ready) {
-  const mine = ++asked, b = $('#hswExportBtn'), voices = () => voicesArriving(docId);
-  if (!ok() || voices().length) {
+  const mine = ++asked, b = $('#hswExportBtn'), materials = () => materialsArriving(docId);
+  if (!ok() || materials().length) {
     b.setAttribute('aria-busy', 'true');
     if (!ok() && unread()) loadDocProject();
-    try { while (!ok() || voices().length) { await whenReady(ok); await Promise.all(voices()); } } catch (e) { if (mine !== asked) return false; b.removeAttribute('aria-busy'); throw e; }
+    try { while (!ok() || materials().length) { await whenReady(ok); await Promise.all(materials()); } } catch (e) { if (mine !== asked) return false; b.removeAttribute('aria-busy'); throw e; }
     if (mine !== asked) return false;
   }
   b.removeAttribute('aria-busy');

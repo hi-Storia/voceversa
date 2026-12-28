@@ -12,7 +12,7 @@ import { openApp, newDoc, editor, projectLoaded, selectDocByTitle, deleteDoc, do
 import { openDemo, openBrano, openPanel, view, importVoice, exportMenu, idbCount } from './studio-helpers.mjs';
 import { addCue, clickAfter, form, pick, save } from './cupolotta.mjs';
 import { toneWav } from './audio-fixtures.mjs';
-import { gates, hold, release, held } from './gates.mjs';
+import { gates, hold, release, held, reading } from './gates.mjs';
 
 test.describe.configure({ timeout: 90_000 });
 
@@ -338,17 +338,6 @@ async function vove(page, title = COPIA, patch = () => {}) {
 async function openCopy(page, buffer, title = COPIA) {
   await page.locator('#hswOpenFile').setInputFiles({ name: 'copia.vove', mimeType: 'application/zip', buffer });
   await expect(page.locator('#hswTitle')).toHaveValue(title);
-}
-/** Un file grande: sceglierlo (choose) ne comincia la lettura, che si ferma. Restituisce la funzione che la fa finire. */
-async function reading(page, choose) {
-  await page.evaluate(() => {
-    const { arrayBuffer } = Blob.prototype;
-    delete window.__read;
-    Blob.prototype.arrayBuffer = async function () { Blob.prototype.arrayBuffer = arrayBuffer; await new Promise(go => { window.__read = go; }); return arrayBuffer.call(this); };
-  });
-  await choose();
-  await expect.poll(() => page.evaluate(() => typeof window.__read)).toBe('function');
-  return () => page.evaluate(() => window.__read());
 }
 /** Si apre una copia, e mentre la si legge si lavora ancora nel documento che si vede: la funzione restituita la fa comparire,
  *  rispondendo (answer) alla domanda su ciò che intanto non si è salvato. */

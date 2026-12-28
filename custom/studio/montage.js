@@ -11,7 +11,7 @@ import { uiText } from './i18n.js';
 // Forme d'onda: picchi min/max calcolati una volta per sorgente e disegnati
 // su <canvas> (vedi docs/studio/SVILUPPO.md per il confronto con wavesurfer.js).
 
-import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, download, TRACK_LABEL, CUE_COLOR, blankGuide, ready, here, tooLate } from './shared.js';
+import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, download, TRACK_LABEL, CUE_COLOR, blankGuide, ready, here, tooLate, arriving } from './shared.js';
 import { openLibrary, importUserSample, FUNCTION_HINT, licenseText, missingInfo, ask, recoverCheck, storeRecovered } from './library.js';
 import { openCredits } from './export.js';
 import { postPanel, activeTreatments, ensureNormalization, ensureTakeLoudness, measureBuffer, fmtLufs, fmtTp } from './post.js';
@@ -875,8 +875,8 @@ function chooseSound(cueId, kind, how) {
   const category = kind === 'ambiente' ? 'ambiente' : 'effetto';
   // La funzione è già decisa dall'indicazione: si può scegliere qualsiasi suono, anche consigliato per l'altra funzione.
   if (how === 'library') return openLibrary({ category, mode: 'pick', cueLabel: cue.note || '', pickLabel: uiText('Usa questo suono'), onPick: s => completeCue(cueId, s.id, s.title) });
-  const input = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.flac,.m4a,.webm', hidden: true }), still = here();
-  input.addEventListener('change', async () => {
+  const input = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.flac,.m4a,.webm', hidden: true }), still = here(), { project } = S;
+  input.addEventListener('change', () => arriving(project, async () => {
     const f = input.files[0]; input.remove();
     if (!f) return;
     if (!still()) { tooLate(f); return; }
@@ -889,7 +889,7 @@ function chooseSound(cueId, kind, how) {
       completeCue(cueId, r.id, s ? s.title : f.name);
       if (r.reused) setMixStatus(uiText`Questo suono era già nella tua Biblioteca («${s.title}»): assegnato senza crearne una copia.`, 'ok');
     } catch (e) { setMixStatus(uiText`Impossibile importare «${f.name}»: ${e.message}. Il suono resta da reperire.`, 'error'); }
-  });
+  }));
   document.body.append(input);
   input.click();
 }
@@ -1446,8 +1446,8 @@ function missingPanel() {
 
 /** Sceglie un file e, se è lo stesso del materiale perduto, propone di rimettere clip e indicazioni. */
 function recoverMaterial(m) {
-  const input = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.flac,.m4a,.webm', hidden: true }), still = here();
-  input.addEventListener('change', async () => {
+  const input = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.flac,.m4a,.webm', hidden: true }), still = here(), { project } = S;
+  input.addEventListener('change', () => arriving(project, async () => {
     const file = input.files[0]; input.remove();
     if (!file) return;
     if (!still()) { tooLate(file); return; }
@@ -1495,7 +1495,7 @@ function recoverMaterial(m) {
       if (!p.missingMaterials.length) delete p.missingMaterials;
     });
     setMixStatus(uiText`«${m.title}» recuperato: ${[back.length ? uiText`${back.length} ${back.length === 1 ? uiText('suono') : uiText('suoni')} di nuovo nella composizione` : '', cues.length ? `${cues.length} ${cues.length === 1 ? uiText('indicazione completata') : uiText('indicazioni completate')}` : ''].filter(Boolean).join(', ')}.`, 'ok');
-  });
+  }));
   document.getElementById('app').append(input);
   input.click();
 }

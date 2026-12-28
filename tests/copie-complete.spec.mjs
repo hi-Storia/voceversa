@@ -4,13 +4,15 @@
 // un appunto non ancora salvati. Gesti reali; ciò che c'è nei file si verifica riaprendoli in un browser vuoto.
 // La finestra della raccolta contava le tracce, e nominava le bozze, anche dei documenti tolti dall'elenco. E una voce appena
 // importata, finché la si legge e la si scrive, restava fuori dal file senza che lo si dicesse (chi registra: copie-complete-mic).
+// Lo stesso un suono scelto nel Montaggio, per un'indicazione o al posto di un materiale perduto.
 import { test, expect } from '@playwright/test';
+import { createHash } from 'node:crypto';
 import JSZip from 'jszip';
 import { openApp, newDoc, editor, selectDocByTitle, download, storedDocs, projectLoaded } from './helpers.mjs';
 import { demoWithVoices, view, exportMenu, studioState, openBrano, openDemo } from './studio-helpers.mjs';
 import { addCue, form, save, clickBefore } from './cupolotta.mjs';
 import { openNotes, noteForm } from './appunti-doc.mjs';
-import { gates, hold, release, held } from './gates.mjs';
+import { gates, hold, release, held, reading } from './gates.mjs';
 import { toneWav } from './audio-fixtures.mjs';
 
 test.describe.configure({ timeout: 90_000 });
@@ -54,10 +56,31 @@ async function reopened(browser, file, { title = PIAZZA } = {}) {
 }
 const inside = async buffer => JSON.parse(await (await JSZip.loadAsync(buffer)).file('manifest.json').async('string')).project;
 const diaryIn = async buffer => (await inside(buffer)).diary.map(e => e.text);
-/** I progetti di una raccolta, nell'ordine: titolo → progetto. */
-async function collected(buffer) {
+/** I progetti di una raccolta, nell'ordine: titolo → progetto, o ciò che read ne legge. */
+async function collected(buffer, read = inside) {
   const zip = await JSZip.loadAsync(buffer), { projects } = JSON.parse(await zip.file('manifest.json').async('string'));
-  return Object.fromEntries(await Promise.all(projects.map(async p => [p.title, await inside(await zip.file(p.file).async('nodebuffer'))])));
+  return Object.fromEntries(await Promise.all(projects.map(async p => [p.title, await read(await zip.file(p.file).async('nodebuffer'))])));
+}
+const BELL = 'Campana da trovare';
+/** Un'indicazione della Partitura che aspetta ancora il suo suono, davanti al Montaggio. */
+async function bellToFind(page) {
+  await openBrano(page, 1);
+  await addCue(page, 1);
+  await form(page).locator('select[name=type]').selectOption('effetto');
+  await form(page).locator('input[name=note]').fill(BELL);
+  await save(page);
+  await view(page, 'montaggio');
+}
+/** Il suono di quell'indicazione nel file di un progetto: titolo e grandezza del suo audio; null se manca. */
+async function bellIn(buffer) {
+  const zip = await JSZip.loadAsync(buffer), { project, samples } = JSON.parse(await zip.file('manifest.json').async('string'));
+  const { sample } = project.cues.find(c => c.note === BELL) || {}, found = samples.find(s => s.id === sample);
+  return found ? [found.title, (await zip.file(found.file).async('nodebuffer')).length] : null;
+}
+/** Sceglie un file con il comando indicato. */
+async function choose(page, command, name, buffer) {
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator(command).click()]);
+  await chooser.setFiles({ name, mimeType: 'audio/wav', buffer });
 }
 /** Una nuova indicazione per la voce nel brano A, scritta e non salvata. */
 async function openCue(page, note) {
@@ -305,6 +328,78 @@ test('una voce importata che si sta ancora leggendo entra nel progetto e nella r
   const again = await download(page, () => release(page, 'decode'));
   expect(await takes(again.buffer)).toBe(2);
   await expect(busy).toHaveCount(0);
+});
+
+test('un suono scelto per un’indicazione che si sta ancora importando entra nel progetto: l’esportazione lo aspetta', async ({ page }) => {
+  await gates(page);
+  await openApp(page);
+  await openDemo(page);
+  await bellToFind(page);
+  let files = 0;
+  page.on('download', () => files++);
+  const busy = page.locator('#hswExportBtn[aria-busy=true]'), status = page.locator('#hsMixStatus');
+  /** Comincia a importare il suono dell'indicazione; la lettura del file non finisce finché non lo dice il test. */
+  const bring = async (name, buffer) => {
+    await hold(page, 'decode');
+    await page.locator('.hs-missing', { hasText: BELL }).click();
+    await choose(page, '#hsMissImport', name, buffer);
+    await expect(status).toContainText(`Importazione di «${name}»`);
+    await expect.poll(() => held(page, 'decode')).toBeGreaterThan(0);
+  };
+  // Se il file non si può leggere l'attesa finisce lo stesso, e lo si dice.
+  await bring('appunti.wav', Buffer.alloc(400, 'non è un file audio '));
+  await exportMenu(page, 'project');
+  await expect(busy).toBeVisible();
+  expect(files).toBe(0);
+  const without = await download(page, () => release(page, 'decode'));
+  await expect(status).toContainText('Il suono resta da reperire');
+  expect(await bellIn(without.buffer)).toBeNull();
+
+  const bell = toneWav(330, 1);
+  await bring('campana.wav', bell);
+  await exportMenu(page, 'project');
+  await expect(busy).toBeVisible();
+  expect(files).toBe(1);
+  const complete = await download(page, () => release(page, 'decode'));
+  await expect(busy).toHaveCount(0);
+  expect(await bellIn(complete.buffer)).toEqual(['campana', bell.length]);
+
+  // Il progetto di un documento non aspetta il suono di un altro.
+  await page.locator('#hsUndoMix').click();
+  await bring('rintocco.wav', toneWav(440, 1));
+  await selectDocByTitle(page, 'Benvenuto');
+  await download(page, () => exportMenu(page, 'project'));
+  expect(await held(page, 'decode')).toBeGreaterThan(0);
+  await release(page, 'decode');
+});
+
+test('un materiale perduto che si sta recuperando entra nella raccolta: l’esportazione aspetta il confronto, la risposta e la lettura', async ({ page }) => {
+  await openApp(page);
+  await openDemo(page);
+  await bellToFind(page);
+  // Il suono dell'indicazione mancava già da un archivio di allora: si ritrova con il file originale.
+  const bell = toneWav(330, 1), OLD = 'Da un archivio';
+  const zip = await JSZip.loadAsync((await download(page, () => exportMenu(page, 'project'))).buffer), m = JSON.parse(await zip.file('manifest.json').async('string'));
+  m.document.title = OLD;
+  m.project.missingMaterials = [{ id: 'u1', title: 'campana di ieri', category: 'effetto', duration: 1, sha256: createHash('sha256').update(bell).digest('hex'), cues: [m.project.cues.find(c => c.note === BELL).id] }];
+  zip.file('manifest.json', JSON.stringify(m));
+  await page.locator('#hswOpenFile').setInputFiles({ name: 'archivio.vove', mimeType: 'application/zip', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
+  await expect(page.locator('#hswTitle')).toHaveValue(OLD);
+  await projectLoaded(page);
+  await view(page, 'montaggio');
+  await page.locator('#hsTabComp').click();
+  const busy = page.locator('#hswExportBtn[aria-busy=true]');
+  const compare = await reading(page, () => choose(page, '#hsMissingMaterials [data-material=u1] button', 'ritrovata.wav', bell));
+  await exportMenu(page, 'collection');
+  await expect(busy).toBeVisible();
+  await compare();
+  await expect(ask(page)).toContainText('È il file di «campana di ieri»');
+  await expect(busy).toBeVisible();
+  await ask(page).locator('#hsAskOk').click();
+  await expect(ask(page)).toContainText('Esporta una raccolta');
+  await expect(busy).toHaveCount(0);
+  const found = await collected((await download(page, () => ask(page).locator('#hsAskOk').click())).buffer, bellIn);
+  expect(found[OLD]).toEqual(['campana di ieri', bell.length]);
 });
 
 test('indicazione non salvata: esportando il progetto si chiede; «Annulla» la lascia com’è, «Salva e continua» la porta nel file', async ({ page, browser }) => {
