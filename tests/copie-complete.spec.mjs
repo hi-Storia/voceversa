@@ -2,13 +2,16 @@
 // solo il testo: chi seguiva le istruzioni e poi eliminava i documenti perdeva brani, indicazioni, registrazioni e diario.
 // E se la prima traccia del Diario era ancora una bozza, il progetto si esportava senza dirlo; lo stesso con un'indicazione o
 // un appunto non ancora salvati. Gesti reali; ciò che c'è nei file si verifica riaprendoli in un browser vuoto.
+// La finestra della raccolta contava le tracce, e nominava le bozze, anche dei documenti tolti dall'elenco. E una voce appena
+// importata, finché la si legge e la si scrive, restava fuori dal file senza che lo si dicesse (chi registra: copie-complete-mic).
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { openApp, newDoc, editor, selectDocByTitle, download, storedDocs, projectLoaded } from './helpers.mjs';
 import { demoWithVoices, view, exportMenu, studioState, openBrano, openDemo } from './studio-helpers.mjs';
 import { addCue, form, save, clickBefore } from './cupolotta.mjs';
 import { openNotes, noteForm } from './appunti-doc.mjs';
-import { gates, hold, release } from './gates.mjs';
+import { gates, hold, release, held } from './gates.mjs';
+import { toneWav } from './audio-fixtures.mjs';
 
 test.describe.configure({ timeout: 90_000 });
 
@@ -51,6 +54,11 @@ async function reopened(browser, file, { title = PIAZZA } = {}) {
 }
 const inside = async buffer => JSON.parse(await (await JSZip.loadAsync(buffer)).file('manifest.json').async('string')).project;
 const diaryIn = async buffer => (await inside(buffer)).diary.map(e => e.text);
+/** I progetti di una raccolta, nell'ordine: titolo → progetto. */
+async function collected(buffer) {
+  const zip = await JSZip.loadAsync(buffer), { projects } = JSON.parse(await zip.file('manifest.json').async('string'));
+  return Object.fromEntries(await Promise.all(projects.map(async p => [p.title, await inside(await zip.file(p.file).async('nodebuffer'))])));
+}
 /** Una nuova indicazione per la voce nel brano A, scritta e non salvata. */
 async function openCue(page, note) {
   await openBrano(page, 0);
@@ -186,6 +194,117 @@ test('bozza in un altro documento: il progetto di questo non ne parla, la raccol
   await expect(ask(page).locator('.hs-exp-draft')).toContainText(PIAZZA);
   await expect(ask(page).locator('.hs-exp-draft')).not.toContainText('Senza titolo');
   await ask(page).locator('#hsAskCancel').click();
+});
+
+test('raccolta: il conto delle tracce e l’avviso sulle bozze seguono i documenti scelti, e l’elenco non si sposta', async ({ page }) => {
+  await openApp(page);
+  for (const [title, entries, left] of [['Gruppo Uno', ['Prima', 'Seconda']], ['Gruppo Due', ['Terza'], 'Da finire'], ['Gruppo Tre', []]]) {
+    await newDoc(page);
+    await page.locator('#hswTitle').fill(title);
+    await page.locator('#hswTitle').press('Enter');
+    for (const text of entries) await write(page, text);
+    if (left) await draft(page, left);
+  }
+  const row = title => ask(page).locator('.hs-pick-row', { hasText: title }).locator('input');
+  const all = name => ask(page).locator('.hs-pick-tools').getByRole('button', { name }).click();
+  /** Dov'è l'elenco, quando la finestra ha finito di comparire (si ingrandisce un poco). */
+  const place = () => ask(page).locator('.hs-pick-list').evaluate(async list => {
+    await Promise.all(list.closest('#hsAsk').getAnimations({ subtree: true }).map(a => a.finished));
+    const { x, y, width, height } = list.getBoundingClientRect();
+    return [x, y, width, height].map(Math.round);
+  });
+  const box = ask(page).locator('#hsExpDiary');
+  /** Che cosa dice la finestra: le tracce contate (null: del diario non parla) e il documento della bozza. */
+  const says = async (entries, unsavedIn) => {
+    if (entries) await expect(ask(page).locator('.hs-exp-diary')).toContainText(`Includi il diario (${entries})`);
+    else await expect(box).toHaveCount(0);
+    if (unsavedIn) await expect(ask(page).locator('.hs-exp-draft')).toContainText(`che non entrano nel file: «${unsavedIn}».`);
+    else await expect(ask(page).locator('.hs-exp-draft')).toHaveCount(0);
+  };
+  await exportMenu(page, 'collection');
+  await says('3 tracce', 'Gruppo Due');
+  const at = await place();
+  await row('Gruppo Due').uncheck();
+  await says('2 tracce');
+  await row('Gruppo Uno').uncheck();
+  await says(null);
+  await row('Gruppo Due').check();
+  await says('1 traccia', 'Gruppo Due');
+  await all('nessuno');
+  await says(null);
+  expect(await place()).toEqual(at); // chi toglie più documenti di seguito ritrova le righe dov'erano
+  await all('Tutti');
+  await says('3 tracce', 'Gruppo Due');
+  expect(await place()).toEqual(at);
+
+  // La casella del diario resta come la si è lasciata, anche se intanto non serviva; e da tastiera non perde il fuoco.
+  await expect(box).toBeChecked();
+  await box.focus();
+  await page.keyboard.press('Space');
+  await expect(box).not.toBeChecked();
+  await expect(box).toBeFocused();
+  await all('nessuno');
+  await all('Tutti');
+  await expect(box).not.toBeChecked();
+  const bare = await collected((await download(page, () => ask(page).locator('#hsAskOk').click())).buffer);
+  expect(Object.values(bare).flatMap(p => p.diary)).toEqual([]);
+
+  // Nel file c'è ciò che la finestra ha detto.
+  await exportMenu(page, 'collection');
+  await row('Gruppo Due').uncheck();
+  await says('2 tracce');
+  const some = await collected((await download(page, () => ask(page).locator('#hsAskOk').click())).buffer);
+  expect(Object.keys(some)).not.toContain('Gruppo Due');
+  expect(Object.fromEntries(Object.entries(some).map(([t, p]) => [t, p.diary.length]))).toMatchObject({ 'Gruppo Uno': 2, 'Gruppo Tre': 0 });
+});
+
+test('una voce importata che si sta ancora leggendo entra nel progetto e nella raccolta: l’esportazione la aspetta', async ({ page }) => {
+  await gates(page);
+  await openApp(page);
+  await openDemo(page);
+  let files = 0;
+  page.on('download', () => files++);
+  const busy = page.locator('#hswExportBtn[aria-busy=true]');
+  /** Comincia a importare una voce per il brano n; la lettura del file non finisce finché non lo dice il test. */
+  const bring = async (n, buffer = toneWav(440, 1)) => {
+    await view(page, 'registrazione');
+    await hold(page, 'decode');
+    await page.locator('.hs-rec-item').nth(n).click();
+    await page.locator('#hsImportAudio').setInputFiles({ name: `voce-${n}.wav`, mimeType: 'audio/wav', buffer });
+    await expect.poll(() => held(page, 'decode')).toBe(1);
+  };
+  const takes = async buffer => (await inside(buffer)).takes.length;
+  await bring(0);
+  await exportMenu(page, 'project');
+  await expect(busy).toBeVisible();
+  expect(files).toBe(0);
+  const one = await download(page, () => release(page, 'decode'));
+  await expect(busy).toHaveCount(0);
+  expect(await takes(one.buffer)).toBe(1);
+
+  // La raccolta si chiede da un altro documento: l'elenco conta già la voce che si stava salvando.
+  await bring(1);
+  await selectDocByTitle(page, 'Benvenuto');
+  await exportMenu(page, 'collection');
+  await expect(busy).toBeVisible();
+  await expect(ask(page)).toHaveCount(0);
+  await release(page, 'decode');
+  await expect(ask(page).locator('.hs-pick-row', { hasText: PIAZZA })).toContainText('3 brani · 2 take');
+  const both = await collected((await download(page, () => ask(page).locator('#hsAskOk').click())).buffer);
+  expect(both[Object.keys(both).find(t => t.startsWith(PIAZZA))].takes).toHaveLength(2);
+
+  // Il progetto di un documento non aspetta la voce di un altro; e se la voce non si può leggere, l'attesa finisce lo stesso.
+  await selectDocByTitle(page, PIAZZA);
+  await bring(2, Buffer.alloc(400, 'non è un file audio '));
+  await selectDocByTitle(page, 'Benvenuto');
+  await download(page, () => exportMenu(page, 'project'));
+  expect(await held(page, 'decode')).toBe(1);
+  await selectDocByTitle(page, PIAZZA);
+  await exportMenu(page, 'project');
+  await expect(busy).toBeVisible();
+  const again = await download(page, () => release(page, 'decode'));
+  expect(await takes(again.buffer)).toBe(2);
+  await expect(busy).toHaveCount(0);
 });
 
 test('indicazione non salvata: esportando il progetto si chiede; «Annulla» la lascia com’è, «Salva e continua» la porta nel file', async ({ page, browser }) => {

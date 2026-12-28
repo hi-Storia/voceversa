@@ -1945,6 +1945,8 @@
   "Chi apre il file potrà leggerlo, con i nomi di chi ha scritto.": "Anyone who opens the file can read it, including the writers’ names.",
   "Il file contiene testo, partitura, registrazioni, suoni e montaggio di questo documento.": "The file contains this document’s text, score, recordings, sounds and edit.",
   "Nel diario c’è una bozza non ancora salvata: non entra nel file. Per includerla scegli «Annulla» e salvala nel diario.": "A journal draft is not saved yet, so it is not included in the file. To include it, choose Cancel and save it in the journal.",
+  "C’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».": "A recording is in progress, so it is not included in the file. To include it, choose Cancel, then “Stop and save”.",
+  "In {0} c’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».": "A recording is in progress in {0}, so it is not included in the file. To include it, choose Cancel, then “Stop and save”.",
   "Bozze del diario non ancora salvate, che non entrano nel file: {0}. Per includerle scegli «Annulla» e salvale nel diario.": "Some journal drafts are not saved yet, so they are not included in the file: {0}. To include them, choose Cancel and save them in the journal.",
   " Il diario contiene <strong>{0}</strong>: anche questo resta nel browser e viene eliminato insieme ai documenti.": " The journal contains <strong>{0}</strong>. It also stays in the browser and is deleted with the documents.",
   "Che cosa pensavi prima di controllare?": "What did you think before you checked?",

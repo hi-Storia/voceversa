@@ -10,7 +10,7 @@ import { uiText } from './i18n.js';
 import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, savesOf, projectOf, unsaved, syncUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey, closeScoreDialogs } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, askUnsaved, setAsideTab } from './notes.js';
-import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
+import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, voicesArriving, buildScript, chooseTake } from './record.js';
 import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
 import { openExportDialog, closeExportDialog, openCredits, notReady } from './export.js';
 import { loadUserSamples, closeLibrary, ask } from './library.js';
@@ -380,15 +380,16 @@ let asked = 0; // esportazioni chieste: se una aspetta ancora il progetto e se n
 /**
  * Un file si prepara sul progetto del documento che si vede. Se deve ancora arrivare lo si aspetta, e il pulsante
  * Esporta lo mostra: quello in memoria è di un altro documento, e la domanda sul diario conterebbe le sue tracce.
+ * Si aspettano anche le voci di docId (null: di ogni documento) appena fermate o importate: senza, il file non le avrebbe.
  * ok: che cos'altro si aspetta. false se intanto si è chiesta un'altra esportazione. Se il progetto non si legge si
  * riprova, e se non riesce ancora finisce con un errore: un file con il solo testo sembrerebbe completo.
  */
-async function exportReady(ok = ready) {
-  const mine = ++asked, b = $('#hswExportBtn');
-  if (!ok()) {
+async function exportReady(docId, ok = ready) {
+  const mine = ++asked, b = $('#hswExportBtn'), voices = () => voicesArriving(docId);
+  if (!ok() || voices().length) {
     b.setAttribute('aria-busy', 'true');
-    if (unread()) loadDocProject();
-    try { await whenReady(ok); } catch (e) { if (mine !== asked) return false; b.removeAttribute('aria-busy'); throw e; }
+    if (!ok() && unread()) loadDocProject();
+    try { while (!ok() || voices().length) { await whenReady(ok); await Promise.all(voices()); } } catch (e) { if (mine !== asked) return false; b.removeAttribute('aria-busy'); throw e; }
     if (mine !== asked) return false;
   }
   b.removeAttribute('aria-busy');
@@ -424,24 +425,27 @@ async function projectBlob(which, { diary = false } = {}) {
  * Il diario contiene pensieri e nomi di chi lavora: chi esporta decide se il file lo porta con sé.
  * La casella c'è solo se il diario c'è.
  */
-function diaryChoice(n) {
-  const box = h('input', { type: 'checkbox', id: 'hsExpDiary', checked: true });
-  return { box, row: h('label', { class: 'hs-check hs-exp-diary' }, box, h('span', {}, uiText`Includi il diario (${diaryLabel(n)})`, h('small', { class: 'hs-hint' }, uiText('Chi apre il file potrà leggerlo, con i nomi di chi ha scritto.')))) };
-}
-const draftWarning = text => h('p', { class: 'hs-status warn hs-exp-draft' }, text);
+const diaryBox = () => h('input', { type: 'checkbox', id: 'hsExpDiary', checked: true });
+const diaryRow = (box, n) => h('label', { class: 'hs-check hs-exp-diary' }, box, h('span', {}, uiText`Includi il diario (${diaryLabel(n)})`, h('small', { class: 'hs-hint' }, uiText('Chi apre il file potrà leggerlo, con i nomi di chi ha scritto.'))));
+/** Ciò che resta fuori dal file: lo si dice prima, e si dice come includerlo. */
+const leftOut = text => h('p', { class: 'hs-status warn hs-exp-draft' }, text);
+/** Il documento in cui si sta registrando: la voce in corso non è ancora nel suo progetto. */
+const recordingIn = () => S.recorder && S.recorder.project.docId;
 async function exportProjectFile() {
   const { id, title } = core.docs.current;
-  try { if (!await exportReady()) return; } catch (e) { core.notify('error', uiText('Progetto NON esportato: ') + e.message); return; }
+  try { if (!await exportReady(id)) return; } catch (e) { core.notify('error', uiText('Progetto NON esportato: ') + e.message); return; }
   const doc = core.docs.current; // la domanda, il contenuto e il nome del file sono di questo, anche se poi se ne apre un altro
   if (doc.id !== id) { core.notify('warning', uiText`Progetto NON esportato: hai lasciato «${title || uiText('Senza titolo')}» prima che fosse pronto.`); return; }
   if (askUnsaved(() => exportProjectFile(), uiText('esportare il progetto'))) return;
   let diary = false;
-  const n = diaryCount(S.project), draft = diaryUnsaved(doc.id); // la prima traccia può essere ancora una bozza: lo si dice lo stesso
-  if (n || draft) {
-    const c = n ? diaryChoice(n) : null;
-    const text = [h('p', {}, uiText('Il file contiene testo, partitura, registrazioni, suoni e montaggio di questo documento.')), c && c.row, draft && draftWarning(uiText('Nel diario c’è una bozza non ancora salvata: non entra nel file. Per includerla scegli «Annulla» e salvala nel diario.'))].filter(Boolean);
+  const n = diaryCount(S.project), draft = diaryUnsaved(doc.id), live = recordingIn() === doc.id; // la prima traccia può essere ancora una bozza: lo si dice lo stesso
+  if (n || draft || live) {
+    const box = diaryBox();
+    const text = [h('p', {}, uiText('Il file contiene testo, partitura, registrazioni, suoni e montaggio di questo documento.')), n && diaryRow(box, n),
+      live && leftOut(uiText('C’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».')),
+      draft && leftOut(uiText('Nel diario c’è una bozza non ancora salvata: non entra nel file. Per includerla scegli «Annulla» e salvala nel diario.'))].filter(Boolean);
     if (!await ask({ title: uiText('Esporta il progetto'), text, ok: uiText('Esporta') })) return;
-    diary = !!c && c.box.checked;
+    diary = !!n && box.checked;
   }
   try {
     const blob = await projectBlob(doc, { diary });
@@ -460,10 +464,10 @@ function pickRow(name, value, title, detail, off = false) {
     h('input', { type: 'checkbox', name, value, checked: !off, disabled: off }),
     h('span', { class: 'hs-pick-text' }, h('strong', {}, title), detail ? h('span', { class: 'hs-hint' }, detail) : null));
 }
-/** Caselle con «Tutti / nessuno». */
-function pickList(name, rows) {
-  const list = h('div', { class: 'hs-pick-list', role: 'group' }, ...rows);
-  const all = on => { for (const c of list.querySelectorAll('input[type=checkbox]:enabled')) c.checked = on; };
+/** Caselle con «Tutti / nessuno». changed: chiamata quando la scelta cambia. */
+function pickList(name, rows, changed = () => {}) {
+  const list = h('div', { class: 'hs-pick-list', role: 'group', onchange: changed }, ...rows);
+  const all = on => { for (const c of list.querySelectorAll('input[type=checkbox]:enabled')) c.checked = on; changed(); };
   return h('div', { class: 'hs-pick' },
     h('p', { class: 'hs-pick-tools' }, h('button', { type: 'button', class: 'hsw-linklike', onclick: () => all(true) }, uiText('Tutti')), ' · ',
       h('button', { type: 'button', class: 'hsw-linklike', onclick: () => all(false) }, uiText('nessuno'))), list);
@@ -476,7 +480,7 @@ const picked = (root, name) => [...root.querySelectorAll(`input[name="${name}"]:
  */
 async function exportCollectionFile() {
   // Anche ciò che si sta aggiungendo: il documento è già nell'elenco, il suo progetto e il suo diario non ancora.
-  if (!await exportReady(() => (ready() || unread()) && !S.adopting)) return;
+  if (!await exportReady(null, () => (ready() || unread()) && !S.adopting)) return;
   if (askUnsaved(() => exportCollectionFile(), uiText('esportare una raccolta'))) return;
   const docs = core.docs.docs.slice();
   if (!docs.length) { core.notify('info', uiText('Non ci sono documenti in questo browser.')); return; }
@@ -488,19 +492,26 @@ async function exportCollectionFile() {
     const brani = p ? Object.keys(p.brani || {}).length : 0, takes = p ? (p.takes || []).length : 0;
     return pickRow('hsCollDoc', d.id, d.title || uiText('Senza titolo'), brani ? `${plural(brani, uiText('brano'), uiText('brani'))} · ${plural(takes, 'take', 'take')}` : uiText('solo testo'));
   });
+  // Il conto delle tracce e gli avvisi parlano dei documenti scelti: si rifanno a ogni scelta, e la casella resta com'è stata lasciata.
+  const about = h('div', { class: 'hs-exp-about' }), box = diaryBox(), named = d => uiText`«${d.title || uiText('Senza titolo')}»`;
+  let pages = 0;
+  const tell = () => {
+    const ids = picked(root, 'hsCollDoc'), chosen = docs.filter(d => ids.includes(d.id));
+    pages = chosen.reduce((sum, d) => sum + diaryCount(projects.get(d.id)), 0);
+    const drafts = chosen.filter(d => diaryUnsaved(d.id)).map(named), live = chosen.find(d => d.id === recordingIn());
+    about.replaceChildren(...[pages && diaryRow(box, pages),
+      live && leftOut(uiText`In ${named(live)} c’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».`),
+      drafts.length && leftOut(uiText`Bozze del diario non ancora salvate, che non entrano nel file: ${drafts.join(', ')}. Per includerle scegli «Annulla» e salvale nel diario.`)].filter(Boolean));
+  };
   const name = h('input', { type: 'text', id: 'hsCollTitle', class: 'hs-input', value: uiText`Raccolta del ${today()}`, 'aria-label': uiText('Titolo della raccolta') });
-  const body = [
+  const root = h('div', {},
     h('p', {}, uiText('Un solo file con i progetti completi dei documenti scelti: testo, partitura, registrazioni, suoni e montaggio. Si riapre con «Apri», anche su un altro computer, scegliendo quali progetti aggiungere.')),
     h('label', { class: 'hs-pick-title' }, h('span', {}, uiText('Titolo')), name),
-    pickList('hsCollDoc', rows)
-  ];
-  const pages = docs.reduce((sum, d) => sum + diaryCount(projects.get(d.id)), 0);
-  const choice = pages ? diaryChoice(pages) : null;
-  if (choice) body.push(choice.row);
-  const drafts = docs.filter(d => diaryUnsaved(d.id)).map(d => `«${d.title || uiText('Senza titolo')}»`);
-  if (drafts.length) body.push(draftWarning(uiText`Bozze del diario non ancora salvate, che non entrano nel file: ${drafts.join(', ')}. Per includerle scegli «Annulla» e salvale nel diario.`));
-  const root = h('div', {}, ...body);
-  if (!await ask({ title: uiText('Esporta una raccolta'), text: [root], ok: uiText('Esporta la raccolta') })) return;
+    pickList('hsCollDoc', rows, tell), about);
+  tell();
+  const answer = ask({ title: uiText('Esporta una raccolta'), text: [root], ok: uiText('Esporta la raccolta') });
+  about.style.minHeight = about.offsetHeight + 'px'; // all'inizio c'è tutto: accorciandosi, la finestra sposterebbe l'elenco sotto il puntatore
+  if (!await answer) return;
   const ids = picked(root, 'hsCollDoc');
   if (!ids.length) { core.notify('warning', uiText('Nessun documento scelto: la raccolta non è stata creata.')); return; }
   const title = name.value.trim() || uiText`Raccolta del ${today()}`;
@@ -508,7 +519,7 @@ async function exportCollectionFile() {
   for (const [i, id] of ids.entries()) {
     const doc = docs.find(d => d.id === id);
     core.notify('info', uiText`Preparo la raccolta: ${i + 1} di ${ids.length}, «${doc.title}»…`);
-    try { items.push({ title: doc.title, blob: await projectBlob(doc, { diary: !!choice && choice.box.checked }) }); } catch (e) {
+    try { items.push({ title: doc.title, blob: await projectBlob(doc, { diary: !!pages && box.checked }) }); } catch (e) {
       core.notify('error', uiText`Raccolta NON esportata: il progetto «${doc.title}» non si può esportare completo (${e.message}).`);
       return;
     }

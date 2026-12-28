@@ -746,7 +746,7 @@ function recordNext() {
   liveStatus(rec);
   const prev = M.takesOf(S.project, nb.id).length;
   if (prev) note(uiText`Il brano ${nb.letter} ha già ${prev === 1 ? uiText('una take') : prev + ' take'}: questa si aggiunge, le altre restano.`);
-  queueSegment(rec, seg, cut.then(s => { rec.switching = false; return s; }));
+  arriving(rec.project, () => queueSegment(rec, seg, cut.then(s => { rec.switching = false; return s; })));
 }
 
 /** Salvataggi della sessione in ordine; un errore non tocca le take già salvate. */
@@ -805,7 +805,9 @@ function micLost(rec) {
  */
 export async function stopRecording() {
   const rec = S.recorder;
-  if (!rec) return;
+  if (rec) return arriving(rec.project, () => closeRecording(rec));
+}
+async function closeRecording(rec) {
   clearInterval(S.recTimer);
   S.recorder = null;
   HSW.setDirty(uiText('Registrazione'), false);
@@ -851,6 +853,19 @@ const own = project => ready() && S.project.docId === project.docId;
 /** Ridisegna solo se la vista mostra ancora il progetto a cui si riferisce l'operazione (anche se intanto è stato riletto). */
 const renderIfVisible = (project = S.project) => { if (S.view === 'registrazione' && S.project && S.project.docId === project.docId) renderRecord(); };
 /**
+ * Voci che si stanno fermando, leggendo o scrivendo: per chi le ha registrate o scelte ci sono già, ma nel loro progetto entrano
+ * solo alla fine, e flushSaves non le conosce. Chi prepara un file .vove le aspetta: una promessa per ciascuna (di un documento,
+ * o di tutti), che finisce anche se la voce non si salva.
+ */
+const coming = new Set();
+async function arriving({ docId }, work) {
+  let end;
+  const voice = { docId, done: new Promise(go => { end = go; }) };
+  coming.add(voice);
+  try { return await work(); } finally { coming.delete(voice); end(); }
+}
+export const voicesArriving = docId => [...coming].filter(v => !docId || v.docId === docId).map(v => v.done);
+/**
  * Voci che non si sono salvate e di cui non si è ancora deciso: audio → { docId, error }. Finché ce n'è una la barra in basso lo
  * dice, qualunque altra si salvi, e chiudendo la pagina si avvisa. Un documento eliminato si porta via le sue.
  */
@@ -882,7 +897,7 @@ export async function importTakeFile(file) {
   if (!ACCEPT.test(file.name) && !/^audio\//.test(file.type)) { setStatus(uiText`«${file.name}» non sembra un file audio (formati: WAV, MP3, OGG, WebM, M4A, FLAC).`, 'error'); return; }
   if (file.size > 200 * 1024 * 1024) { setStatus(uiText`«${file.name}» è troppo grande (massimo 200 MB).`, 'error'); return; }
   if (file.size < 64) { setStatus(uiText`«${file.name}» è vuoto o incompleto.`, 'error'); return; }
-  await saveTake(file, { brano: b.id, hash: b.hash, text: b.text, source: 'file', mime: file.type || mimeFromName(file.name), name: file.name.replace(/\.[^.]+$/, '') });
+  await arriving(S.project, () => saveTake(file, { brano: b.id, hash: b.hash, text: b.text, source: 'file', mime: file.type || mimeFromName(file.name), name: file.name.replace(/\.[^.]+$/, '') }));
 }
 const mimeFromName = n => ({ wav: 'audio/wav', wave: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', webm: 'audio/webm', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac' }[(n.split('.').pop() || '').toLowerCase()] || 'application/octet-stream');
 

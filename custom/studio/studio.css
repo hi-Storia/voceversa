@@ -1969,3 +1969,4 @@ body[data-hs-studio-view="montaggio"].hs-mix-msg #hsStatusInfo { display: none; 
 .hs-exp-diary small { display: block; }
 .hs-status.hs-exp-draft { margin: 10px 0 0; }
 body[data-hsw-chrome="dark"] .hs-status.hs-exp-draft { color: var(--hs-amber); }
+.hs-exp-about { display: flow-root; } /* i margini contano nella sua altezza, che resta anche quando non dice più nulla */
