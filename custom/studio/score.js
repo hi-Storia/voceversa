@@ -1079,7 +1079,7 @@ function branoCard(b) {
 // ------------------------------------------------------------------ schede e modulo
 /** La bozza è cambiata rispetto a quando il modulo è stato aperto? */
 const draftKey = c => JSON.stringify([...['type', 'note', 'sample', 'position', 'relation', 'scope', 'level', 'duration', 'span', 'loop'].map(k => c[k] ?? null), c._anchor ? [c._anchor.s, c._anchor.e] : null]);
-function formDirty() { return !!(S.editingCue && S.editingBase !== draftKey(S.editingCue)); }
+export function formDirty() { return !!(S.editingCue && S.editingBase !== draftKey(S.editingCue)); }
 /**
  * Prima di un'operazione incompatibile con la modifica (iniziarne un'altra,
  * crearne una nuova): un modulo senza modifiche si chiude da solo; con
@@ -1495,7 +1495,7 @@ function saveCue(b, c, old, k) {
   const keepSound = sameSound && M.CUE_TYPES[t].sound && (M.CUE_TYPES[prevCue.type] || {}).sound;
   const verb = prevCue ? uiText('modificata') : uiText('aggiunta');
   const label = anchor && !out.note ? `${cue0(out)} ${verb}: ${anchor.kind === 'point' ? pointLabel(S.resolved.text, anchor.s) : `«${excerpt(S.resolved.text.slice(anchor.s, anchor.e), 40)}»`}.` : `${cue0(out)} ${verb}: «${cueSummary(out).title}».`;
-  S.editingCue = null;
+  S.editingCue = null; S.formGuard = null; // la domanda in attesa era su ciò che ora è salvato
   operate(label, [out.id], () => {
     let aside; // le modifiche di montaggio della versione che ora non c'è
     /** Mette una versione al posto dell'altra, partendo da ciò che c'è adesso; senza versione, toglie l'indicazione aggiunta. */

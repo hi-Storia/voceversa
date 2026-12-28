@@ -23,7 +23,7 @@ import { uiText } from './i18n.js';
 // pannello o con Ctrl+Z nel foglio, nella stessa cronologia della Partitura.
 
 import { S, $, h, core, icon, M, resolve, hooks, unread, unreadBox } from './shared.js';
-import { excerpt, plural, revealText, selection, operate, setAnchor, undoStrip, draftDialog, guardDraft, wordAt, rangeRects, leaveForm } from './score.js';
+import { excerpt, plural, revealText, selection, operate, setAnchor, undoStrip, draftDialog, guardDraft, formDirty, wordAt, rangeRects, leaveForm } from './score.js';
 
 const STATUS = M.NOTE_STATUS;
 const hasWord = t => /[\p{L}\p{N}]/u.test(t || '');
@@ -383,6 +383,17 @@ export function guardNoteDraft(next, what = uiText('continuare'), stay = null) {
 /** Tutte le modifiche in corso (indicazione e appunto), una decisione alla volta. stay: vedi draftDialog. */
 export function guardDrafts(next, what, stay) { guardDraft(() => guardNoteDraft(next, what, stay), what, stay); }
 export const hasDrafts = () => !!(S.editingCue || S.editingNote);
+/**
+ * Prima di esportare: ciò che non è salvato resterebbe fuori dal file. Si chiede solo di ciò che è cambiato, una cosa alla
+ * volta, e next ricomincia l'esportazione. Un modulo ancora senza modifiche resta aperto: ci si può continuare a scrivere.
+ * true se si è chiesto.
+ */
+export function askUnsaved(next, what) {
+  if (formDirty()) guardDraft(next, what);
+  else if (noteDirty()) guardNoteDraft(next, what);
+  else return false;
+  return true;
+}
 
 function newNote() {
   const t = noteTarget();

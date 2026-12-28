@@ -9,13 +9,13 @@ import { uiText } from './i18n.js';
 
 import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, savesOf, projectOf, unsaved, syncUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey, closeScoreDialogs } from './score.js';
-import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, setAsideTab } from './notes.js';
+import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, askUnsaved, setAsideTab } from './notes.js';
 import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
 import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
 import { openExportDialog, closeExportDialog, openCredits, notReady } from './export.js';
 import { loadUserSamples, closeLibrary, ask } from './library.js';
 import { exportProject, readProject, exportCollection, inspectArchive, EXTENSION } from './archive.js';
-import { buildDiary, refreshDiary as renderDiary, leaveDiaryDoc, stopVoice, quiet as diaryQuiet, diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryDirty, diaryCount, diaryLabel, draftFiles } from './diary.js';
+import { buildDiary, refreshDiary as renderDiary, leaveDiaryDoc, stopVoice, quiet as diaryQuiet, diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryDirty, diaryUnsaved, diaryCount, diaryLabel, draftFiles } from './diary.js';
 
 Object.assign(hooks, { renderNotes, drawNotes, followNotes, updateStatusInfo, refresh, reload: () => loadDocProject(), setView, renderScore, drawMargin, sampleById, allSamples, createDemo, openScore, exportProjectFile, printScore, openCredits, onSamplesChanged,
   diaryLink, diaryInvite, diaryStory, diaryMoment, diaryCites, diaryBusy, diaryQuiet, renderDiary, chooseTake });
@@ -428,18 +428,20 @@ function diaryChoice(n) {
   const box = h('input', { type: 'checkbox', id: 'hsExpDiary', checked: true });
   return { box, row: h('label', { class: 'hs-check hs-exp-diary' }, box, h('span', {}, uiText`Includi il diario (${diaryLabel(n)})`, h('small', { class: 'hs-hint' }, uiText('Chi apre il file potrà leggerlo, con i nomi di chi ha scritto.')))) };
 }
+const draftWarning = text => h('p', { class: 'hs-status warn hs-exp-draft' }, text);
 async function exportProjectFile() {
   const { id, title } = core.docs.current;
   try { if (!await exportReady()) return; } catch (e) { core.notify('error', uiText('Progetto NON esportato: ') + e.message); return; }
   const doc = core.docs.current; // la domanda, il contenuto e il nome del file sono di questo, anche se poi se ne apre un altro
   if (doc.id !== id) { core.notify('warning', uiText`Progetto NON esportato: hai lasciato «${title || uiText('Senza titolo')}» prima che fosse pronto.`); return; }
+  if (askUnsaved(() => exportProjectFile(), uiText('esportare il progetto'))) return;
   let diary = false;
-  const n = diaryCount(S.project);
-  if (n) {
-    const c = diaryChoice(n);
-    const text = [h('p', {}, uiText('Il file contiene testo, partitura, registrazioni, suoni e montaggio di questo documento.')), c.row, diaryDirty() ? h('p', { class: 'hs-hint' }, uiText('La bozza del diario non ancora salvata non entra nel file.')) : null].filter(Boolean);
+  const n = diaryCount(S.project), draft = diaryUnsaved(doc.id); // la prima traccia può essere ancora una bozza: lo si dice lo stesso
+  if (n || draft) {
+    const c = n ? diaryChoice(n) : null;
+    const text = [h('p', {}, uiText('Il file contiene testo, partitura, registrazioni, suoni e montaggio di questo documento.')), c && c.row, draft && draftWarning(uiText('Nel diario c’è una bozza non ancora salvata: non entra nel file. Per includerla scegli «Annulla» e salvala nel diario.'))].filter(Boolean);
     if (!await ask({ title: uiText('Esporta il progetto'), text, ok: uiText('Esporta') })) return;
-    diary = c.box.checked;
+    diary = !!c && c.box.checked;
   }
   try {
     const blob = await projectBlob(doc, { diary });
@@ -475,7 +477,7 @@ const picked = (root, name) => [...root.querySelectorAll(`input[name="${name}"]:
 async function exportCollectionFile() {
   // Anche ciò che si sta aggiungendo: il documento è già nell'elenco, il suo progetto e il suo diario non ancora.
   if (!await exportReady(() => (ready() || unread()) && !S.adopting)) return;
-  if (hasDrafts()) { guardDrafts(() => exportCollectionFile(), uiText('esportare una raccolta')); return; }
+  if (askUnsaved(() => exportCollectionFile(), uiText('esportare una raccolta'))) return;
   const docs = core.docs.docs.slice();
   if (!docs.length) { core.notify('info', uiText('Non ci sono documenti in questo browser.')); return; }
   // Letti uno alla volta: se il browser non riesce con uno (null), si vede quale e gli altri si possono esportare.
@@ -495,6 +497,8 @@ async function exportCollectionFile() {
   const pages = docs.reduce((sum, d) => sum + diaryCount(projects.get(d.id)), 0);
   const choice = pages ? diaryChoice(pages) : null;
   if (choice) body.push(choice.row);
+  const drafts = docs.filter(d => diaryUnsaved(d.id)).map(d => `«${d.title || uiText('Senza titolo')}»`);
+  if (drafts.length) body.push(draftWarning(uiText`Bozze del diario non ancora salvate, che non entrano nel file: ${drafts.join(', ')}. Per includerle scegli «Annulla» e salvale nel diario.`));
   const root = h('div', {}, ...body);
   if (!await ask({ title: uiText('Esporta una raccolta'), text: [root], ok: uiText('Esporta la raccolta') })) return;
   const ids = picked(root, 'hsCollDoc');
@@ -842,6 +846,7 @@ async function addDemo(kind) {
 // Due sezioni accanto a «Documento»: il prodotto sonoro finito e il progetto
 // da cui si continua a lavorare. Ogni voce dice perché non è disponibile.
 function registerExports() {
+  Object.assign(HSW, { exportProject: exportProjectFile, exportCollection: exportCollectionFile }); // anche dal pannello «I tuoi dati»
   HSW.exportSections.push(() => {
     resolve();
     const late = notReady();

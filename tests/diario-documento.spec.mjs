@@ -750,7 +750,11 @@ test('si continua a lavorare mentre il file si prepara: riaperto, testo, brani e
 test('una traccia salvata mentre il progetto si prepara non vi entra senza che lo si sia scelto', async ({ page }) => {
   await saving(page, 'Arriva dopo');
   await busy(page);
-  await exportMenu(page, 'project'); // nessun diario salvato: nessuna domanda
+  await exportMenu(page, 'project');
+  // Nessun diario salvato: nessuna domanda, ma si dice che quella traccia resta fuori (28/12/2026; prima il file partiva e basta).
+  await expect(page.locator('#hsAsk .hs-exp-draft')).toContainText('non entra nel file');
+  await expect(page.locator('#hsExpDiary')).toHaveCount(0);
+  await page.locator('#hsAskOk').click();
   await release(page, 'decode');
   await expect.poll(() => stored(page)).toEqual({ [PIAZZA]: ['Arriva dopo'] });
   const m = await manifest((await download(page, () => release(page, 'save'))).buffer);

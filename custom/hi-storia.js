@@ -84,8 +84,15 @@
   const has = name => !!CORE[name];
 
   const PATTERNS = (I18N.patterns || []).map(p => ({ re: new RegExp(p.match), to: p.replace }));
+  // In inglese i messaggi del core restano i suoi, tranne dove non dicono che cosa va perso o che cosa c'è nel file.
+  const CORE_EN = {
+    'This will permanently delete all your documents. This cannot be undone.': 'All documents in this browser will be permanently deleted, with their scores, recordings and journals. Only a .vove project or collection keeps everything: .html copies and .json backups contain text only.',
+    'Are you sure you want to delete this document?': 'This document will be deleted from this browser, with its score, recordings and journal. Unless you exported its project (.vove), they will be lost.',
+    'Exported all documents': 'Text backup downloaded: it does not include scores, recordings or journals'
+  };
   function t(s) {
-    if (s == null || english) return s;
+    if (s == null) return s;
+    if (english) return Object.prototype.hasOwnProperty.call(CORE_EN, s) ? CORE_EN[s] : s;
     const str = String(s);
     if (Object.prototype.hasOwnProperty.call(I18N.runtime, str)) return I18N.runtime[str];
     for (const p of PATTERNS) if (p.re.test(str)) return str.replace(p.re, p.to);
@@ -1010,6 +1017,7 @@
     // --- Impostazioni ----------------------------------------------------
     const dataBtn = $('#exportAllBtn');
     if (dataBtn) {
+      dataBtn.textContent = uiText('Backup dei soli testi (.json)');
       const privBtn = h('div', { class: 'setting-row' });
       const b = h('button', { class: 'btn btn-primary btn-full', type: 'button', id: 'hswPrivacySettingsBtn' });
       b.innerHTML = icon('lock') + uiText('<span>Dove sono i miei documenti?</span>');
@@ -1510,7 +1518,7 @@
       ['printDocBtn', 'PDF', uiText('Si apre la stampa: scegli «Salva come PDF»'), 'print'],
       ['exportMdBtn', uiText('Markdown (.md)'), uiText('Testo con la formattazione essenziale'), 'markdown'],
       ['exportTxtBtn', uiText('Testo semplice (.txt)'), uiText('Solo il testo, senza formattazione'), 'alignLeft'],
-      ['exportHtmlBtn', uiText('Pagina HTML (.html)'), uiText('Copia completa, da riaprire con «Apri»'), 'globe'],
+      ['exportHtmlBtn', uiText('Pagina HTML (.html)'), uiText('Solo il testo, con immagini e tabelle: si riapre con «Apri»'), 'globe'],
       ['copyTextBtn', uiText('Copia il testo'), uiText('Negli appunti, per incollarlo altrove'), 'copy']
     ].filter(([id]) => document.getElementById(id)).map(([id, label, hint, ic]) => ({ label, hint, icon: ic, attrs: { 'data-export': id }, run: () => document.getElementById(id).click() }))
   }));
@@ -1576,21 +1584,43 @@
         </div>
         <div class="modal-body">
           <p class="hsw-privacy-summary" id="hswPrivacySummary"></p>
+          <div class="hsw-copies" id="hswFullCopies">
+            <h4>Tutto il lavoro</h4>
+            <p>Un file .vove contiene testo, brani, indicazioni, appunti, registrazioni, suoni e montaggio. Se c'è un diario, scegli tu se includerlo.</p>
+            <div class="hsw-copies-row">
+              <button class="btn btn-primary" type="button" id="hswProjectBtn">${icon('download')}<span>Progetto di questo documento (.vove)</span></button>
+              <button class="btn btn-primary" type="button" id="hswCollectionBtn">${icon('docs')}<span>Raccolta di più documenti (.vove)…</span></button>
+            </div>
+          </div>
+          <div class="hsw-copies hsw-copies-text" id="hswTextCopies">
+            <h4>Solo il testo</h4>
+            <p>Titolo, testo, immagini e tabelle. <strong>Non contengono brani, indicazioni, appunti, registrazioni, montaggio e diario.</strong></p>
+            <div class="hsw-copies-row">
+              <button class="btn btn-secondary" type="button" id="hswSaveCopyBtn">${icon('globe')}<span>Testo di questo documento (.html)</span></button>
+              <button class="btn btn-secondary" type="button" id="hswBackupBtn">${icon('docs')}<span>Testi di tutti i documenti (.json)</span></button>
+            </div>
+          </div>
           <div class="hsw-privacy-grid">
-            <section>${icon('computer')}<div><h4>Salvati solo qui</h4><p>Il testo viene salvato automaticamente <strong>in questo browser, su questo computer</strong>. Non viene inviato a nessun server, nemmeno a chi ha creato l'applicazione.</p></div></section>
-            <section>${icon('download')}<div><h4>Salvataggio automatico ≠ esportazione</h4><p>Il salvataggio automatico conserva la bozza qui. Per consegnare un lavoro o tenerne una copia sicura, <strong>esportalo</strong> in Word, PDF o come copia .html.</p></div></section>
-            <section>${icon('transfer')}<div><h4>Su un altro computer</h4><p>Scarica una copia .html (o il backup di tutti i documenti), portala con te e usa <strong>Apri</strong> in VoceVersa sull'altro computer.</p></div></section>
-            <section>${icon('shield')}<div><h4>Computer condiviso?</h4><p>Prima di lasciare la postazione esporta i tuoi lavori ed eliminali da questo browser. Niente viene cancellato automaticamente. In una finestra in incognito i documenti spariscono quando la chiudi.</p></div></section>
+            <section>${icon('computer')}<div><h4>Salvati solo qui</h4><p>Il lavoro viene salvato automaticamente <strong>in questo browser, su questo computer</strong>. Non viene inviato a nessun server, nemmeno a chi ha creato l'applicazione.</p></div></section>
+            <section>${icon('download')}<div><h4>Salvataggio automatico ≠ esportazione</h4><p>Il salvataggio automatico conserva il lavoro solo qui. Per averne una copia sicura scarica il <strong>progetto .vove</strong>. Per consegnare il testo finito usa <strong>Esporta</strong>: Word o PDF.</p></div></section>
+            <section>${icon('transfer')}<div><h4>Su un altro computer</h4><p>Scarica il progetto, o la raccolta se i documenti sono più di uno. Porta con te il file .vove e usa <strong>Apri</strong> in VoceVersa sull'altro computer.</p></div></section>
+            <section>${icon('shield')}<div><h4>Computer condiviso?</h4><p>Prima di lasciare la postazione scarica i tuoi lavori in formato .vove, controlla di avere il file con te e poi eliminali da questo browser. Niente viene cancellato automaticamente. In una finestra in incognito i documenti spariscono quando la chiudi.</p></div></section>
           </div>
         </div>
         <div class="modal-footer hsw-privacy-actions">
-          <button class="btn btn-secondary" type="button" id="hswSaveCopyBtn">${icon('download')}<span>Scarica una copia di questo documento</span></button>
-          <button class="btn btn-secondary" type="button" id="hswBackupBtn">${icon('docs')}<span>Backup di tutti (.json)</span></button>
           <button class="btn btn-danger" type="button" id="hswClearBtn">${icon('trash')}<span>Elimina i documenti da questo browser</span></button>
         </div>
       </div>`;
     document.getElementById('app').append(m);
     m.querySelectorAll('[data-hsw-close]').forEach(b => b.addEventListener('click', closePrivacy));
+    // Le due copie complete le prepara Studio, con le sue domande (diario, documenti da scegliere): questa finestra gli lascia il posto.
+    for (const [sel, name] of [['#hswProjectBtn', 'exportProject'], ['#hswCollectionBtn', 'exportCollection']]) {
+      m.querySelector(sel).addEventListener('click', () => {
+        if (!HSW[name]) { ui.notify('warning', uiText('Partitura e registrazioni non sono ancora pronte: riprova fra un momento.')); return; }
+        closePrivacy();
+        HSW[name]();
+      });
+    }
     m.querySelector('#hswSaveCopyBtn').addEventListener('click', () => { const b = $('#exportHtmlBtn'); b && b.click(); });
     m.querySelector('#hswBackupBtn').addEventListener('click', () => { const b = $('#exportAllBtn'); b && b.click(); });
     m.querySelector('#hswClearBtn').addEventListener('click', () => { closePrivacy(); const b = $('#clearAllBtn'); b && b.click(); });

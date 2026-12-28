@@ -1967,3 +1967,5 @@ body[data-hs-studio-view="montaggio"].hs-mix-msg #hsStatusInfo { display: none; 
 #hsDiarySettings .hs-hint { margin: 0; }
 .hs-exp-diary { align-items: flex-start; margin: 10px 0; }
 .hs-exp-diary small { display: block; }
+.hs-status.hs-exp-draft { margin: 10px 0 0; }
+body[data-hsw-chrome="dark"] .hs-status.hs-exp-draft { color: var(--hs-amber); }

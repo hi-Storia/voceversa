@@ -414,6 +414,12 @@ kbd { font-family: var(--hs-font); border-radius: 6px; }
 .hsw-privacy-grid h4 { font: 800 14px/1.25 var(--hs-font); color: var(--text-strong); margin-bottom: 4px; }
 .hsw-privacy-grid p { font-size: 13px; line-height: 1.5; color: var(--text-dim); }
 .hsw-privacy-grid strong { color: var(--text); }
+.hsw-copies { padding: 14px 16px 16px; border-radius: 14px; border: 1.5px solid var(--accent); }
+.hsw-copies h4 { font: 800 15px/1.25 var(--hs-font); color: var(--text-strong); margin-bottom: 4px; }
+.hsw-copies p { font-size: 13px; line-height: 1.5; color: var(--text); margin-bottom: 10px; }
+.hsw-copies-text { border: 1px solid var(--border-strong); margin-bottom: 4px; }
+.hsw-copies-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.hsw-copies-row .btn { flex: 1 1 260px; }
 .hsw-privacy-actions { flex-wrap: wrap; justify-content: flex-start; }
 
 /* Avviso di aggiornamento */

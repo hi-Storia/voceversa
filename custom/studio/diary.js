@@ -128,6 +128,8 @@ function arriving(d, job) {
 }
 const laterKey = (entry, docId = S.docId) => docId + '|' + entry;
 const laterDirty = () => [...D.later.values()].some(l => l.text.trim() && reachable(l));
+/** Nel Diario di questo documento c'è qualcosa di non salvato (traccia, correzione, ripensamento)? In un file esportato non c'è. */
+export const diaryUnsaved = docId => isDirty(D.drafts.get(docId)) || [...D.later.values()].some(l => l.docId === docId && l.text.trim());
 /** Bozze da salvare: valgono per l'avviso alla chiusura della pagina e per il cambio di lingua. */
 export const diaryDirty = () => !!D.rec || laterDirty() || [...D.drafts.values()].some(d => isDirty(d) && reachable(d));
 function syncDirty() {
