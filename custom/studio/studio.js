@@ -7,7 +7,7 @@ import { uiText } from './i18n.js';
 // · montage (montaggio) · library (biblioteca) · mp3 (esportazione MP3)
 // · diary (diario di lavoro).
 
-import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, savesOf, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
+import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, savesOf, forgetUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey, closeScoreDialogs } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, setAsideTab } from './notes.js';
 import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
@@ -90,6 +90,7 @@ async function purgeOldAudio() {
 let started = false; // catalogo e suoni propri caricati: senza, il progetto non si può mostrare
 async function loadDocProject() {
   trackOpen(); // da subito, prima di ogni attesa: il testo si può già scrivere
+  forgetUnsaved();
   if (S.opening) S.opening.unread = false; // non si era letto: si riprova
   leaveDiaryDoc(); renderDiary(); // e il Diario del documento lasciato non è più lì, né da leggere né da correggere
   closeExportDialog(); // il titolo era il suo, l'audio sarebbe dell'altro
@@ -891,7 +892,7 @@ async function init() {
   document.addEventListener('hsw:input', e => { trackInput(!!(e.detail && e.detail.replaced)); if (S.project && !waiting()) resolveSoon(); });
   document.addEventListener('hsw:doc', () => loadDocProject());
   // Anche i documenti eliminati mentre Studio si carica: il loro progetto e le loro voci non devono restare nel browser.
-  document.addEventListener('hsw:docdeleted', e => { dropMirror(e.detail.id); store.deleteProject(e.detail.id).catch(err => console.warn('[Studio]', err)); });
+  document.addEventListener('hsw:docdeleted', e => { dropMirror(e.detail.id); forgetUnsaved(); store.deleteProject(e.detail.id).catch(err => console.warn('[Studio]', err)); });
   document.addEventListener('hsw:alldeleted', () => { if (S.project) store.markDeleted(S.project.docId); store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
   buildShell();
   initAside();

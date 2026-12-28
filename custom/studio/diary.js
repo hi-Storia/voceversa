@@ -131,7 +131,10 @@ const laterDirty = () => [...D.later.values()].some(l => l.text.trim() && reacha
 /** Bozze da salvare: valgono per l'avviso alla chiusura della pagina e per il cambio di lingua. */
 export const diaryDirty = () => !!D.rec || laterDirty() || [...D.drafts.values()].some(d => isDirty(d) && reachable(d));
 function syncDirty() {
-  HSW.setDirty(SAVE, diaryDirty() ? uiText('Una traccia del diario non è ancora salvata') : false);
+  // Anche una traccia eliminata che «Annulla» non è riuscito a rimettere: è rimasta solo in memoria (restoreEntry).
+  const dirty = diaryDirty() || (!!D.removed?.asked && reachable(D.removed));
+  HSW.setDirty(SAVE, dirty ? uiText('Una traccia del diario non è ancora salvata') : false);
+  if (!dirty) HSW.setFailed(SAVE, null); // ciò che non si era salvato si è buttato via, o era un'eliminazione: la traccia c'è ancora
   const b = $('#hsDiaryBtn'), fix = $('#hsDyFix');
   if (b) b.classList.toggle('hs-dy-has-draft', isDirty(currentDraft()));
   if (fix) syncFix(fix);

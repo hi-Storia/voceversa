@@ -810,7 +810,7 @@ export async function stopRecording() {
   S.recorder = null;
   HSW.setDirty(uiText('Registrazione'), false);
   // Documento eliminato: la registrazione se ne va con lui, e il microfono si chiude.
-  if (store.isDeleted(rec.project.docId)) { rec.cancel(); return; }
+  if (store.isDeleted(rec.project.docId)) { rec.cancel(); syncUndecided(); return; }
   if (rec.counting) { rec.cancel(); if (S.recSession && S.recSession.project === rec.project && !S.recSession.items.length) S.recSession = null; renderIfVisible(rec.project); setStatus(uiText('Registrazione annullata durante il conto alla rovescia.'), '', rec.brano); return; }
   if (rec.mode === 'consecutive') {
     // L'ultima take va in coda alle altre; poi il riepilogo della sessione.
@@ -851,6 +851,16 @@ const own = project => ready() && S.project.docId === project.docId;
 /** Ridisegna solo se la vista mostra ancora il progetto a cui si riferisce l'operazione (anche se intanto è stato riletto). */
 const renderIfVisible = (project = S.project) => { if (S.view === 'registrazione' && S.project && S.project.docId === project.docId) renderRecord(); };
 /**
+ * Voci che non si sono salvate e di cui non si è ancora deciso: audio → { docId, error }. Finché ce n'è una la barra in basso lo
+ * dice, qualunque altra si salvi, e chiudendo la pagina si avvisa. Un documento eliminato si porta via le sue.
+ */
+const undecided = new Map();
+function syncUndecided() {
+  for (const [blob, { docId }] of undecided) if (store.isDeleted(docId)) undecided.delete(blob);
+  const [first] = undecided.values();
+  HSW.setFailed(uiText('Registrazioni'), first ? first.error : null);
+}
+/**
  * Registrazioni che non si è riusciti a salvare: una finestra le fa scaricare, dovunque si sia. Un avviso accanto al copione
  * non basta: sparisce cambiando brano, vista o documento, e con lui l'unico modo di riavere la voce. files: [[contenuto, nome]].
  */
@@ -858,6 +868,8 @@ async function offerTakes(project, text, files) {
   const { title } = core.docs.docs.find(d => d.id === project.docId) || {};
   if (await ask({ firm: true, title: files.length === 1 ? uiText('Registrazione non salvata') : uiText('Registrazioni non salvate'), text: [title ? h('p', {}, uiText`Documento «${title}».`) : null, h('p', {}, text)].filter(Boolean),
     ok: files.length === 1 ? uiText('Scarica la registrazione') : uiText('Scarica le registrazioni'), cancel: uiText('Chiudi') })) for (const [blob, name] of files) download(blob, name);
+  for (const [blob] of files) undecided.delete(blob); // scaricata o no, si è deciso: non c'è più nulla da salvare
+  syncUndecided();
 }
 
 let importHere = ready; // il progetto per cui si sta scegliendo un file: intanto se ne può essere aperto un altro
@@ -879,8 +891,10 @@ const mimeFromName = n => ({ wav: 'audio/wav', wave: 'audio/wav', mp3: 'audio/mp
  * file. Con quiet (registrazione consecutiva) non dice nulla: restituisce
  * { take, duration } oppure { error, blob } e lo dice chi chiama, alla fine.
  * Se intanto il documento è stato eliminato non salva e non dice nulla: la voce andava eliminata con lui.
+ * Finché la si legge e la si scrive la barra in basso dice che si sta salvando; se non riesce, che c'è una voce su cui decidere.
  */
-async function saveTake(blob, { brano, hash, text, source, mime, name, project = S.project, input = null, quiet = false }) {
+const saveTake = (blob, take) => HSW.trackSave(uiText('Registrazioni'), writeTake(blob, take)).finally(syncUndecided);
+async function writeTake(blob, { brano, hash, text, source, mime, name, project = S.project, input = null, quiet = false }) {
   const gone = () => store.isDeleted(project.docId), dropped = { error: uiText('il documento è stato eliminato'), blob: null };
   // Niente da conservare (un file che non è audio, una pressione per sbaglio): basta dirlo, accanto al copione se è ancora il suo.
   const fail = msg => {
@@ -890,6 +904,7 @@ async function saveTake(blob, { brano, hash, text, source, mime, name, project =
   };
   const unsaved = error => {
     if (gone()) return dropped;
+    undecided.set(blob, { docId: project.docId, error });
     if (!quiet) {
       const msg = uiText('La take NON è stata salvata (') + error;
       renderIfVisible(project);
@@ -899,13 +914,10 @@ async function saveTake(blob, { brano, hash, text, source, mime, name, project =
     return { error, blob };
   };
   if (!quiet && own(project)) setStatus(uiText('Salvataggio della take…'), '', brano);
-  HSW.setDirty('Take', uiText('Take da salvare'));
   let buffer;
   try { buffer = await A.audioContext().decodeAudioData(await blob.arrayBuffer()); } catch (e) {
-    HSW.setDirty('Take', false);
     return source === 'file' ? fail(uiText`Il file non è un audio leggibile da questo browser (${mime || uiText('formato sconosciuto')}).`) : unsaved(uiText('audio non leggibile'));
   }
-  HSW.setDirty('Take', false);
   if (buffer.duration < 0.2) return fail(quiet ? uiText('troppo breve') : uiText('La registrazione è troppo breve (meno di 0,2 s): riprova.'));
   const lv = A.analyzeBuffer(buffer);
   const an = analyzeTake(Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)), buffer.sampleRate);
@@ -916,7 +928,6 @@ async function saveTake(blob, { brano, hash, text, source, mime, name, project =
   const take = { id: M.uid('t'), brano, audio: audioId, duration: buffer.duration, created: Date.now(), textHash: hash, textSnapshot: text, source, gain: 1, name: source === 'file' ? name : '', level: { peak: +lv.peak.toFixed(4), rms: +lv.rms.toFixed(4) }, lufs,
     analysis: { lead: an.lead, trail: an.trail, floorDb: an.floorDb, empty: an.empty }, ...(input ? { input } : {}) };
   try {
-    await HSW.trackSave(uiText('Registrazioni'), (async () => {
     await store.putAudio({ id: audioId, docId: project.docId, blob, mime: (blob.type || mime || '').split(';')[0] || mime, duration: buffer.duration, name, kind: 'take', created: take.created });
     await inTurn(project, async now => { // leggendo il file si può aver lasciato il documento, ed esserci tornati
       now.takes.push(take);
@@ -927,7 +938,6 @@ async function saveTake(blob, { brano, hash, text, source, mime, name, project =
         throw e;
       }
     });
-    })());
     if (gone()) return dropped;
     store.requestPersistence();
   } catch (e) {

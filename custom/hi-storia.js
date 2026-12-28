@@ -559,7 +559,7 @@
     const all = [...saveState.sources.values()];
     if (saveState.doc === 'failed') return { state: 'failed', detail: uiText('Il documento non è stato salvato: lo spazio del browser potrebbe essere esaurito.') };
     const failed = [...saveState.sources.entries()].find(([, v]) => v.error);
-    if (failed) return { state: 'failed', detail: `${failed[0]}: ${failed[1].error.message || failed[1].error}` };
+    if (failed) return { state: 'failed', detail: `${failed[0]}: ${failed[1].error.message || failed[1].error}`.replace(/\.?$/, '.') };
     if (all.some(v => v.pending > 0)) return { state: 'saving' };
     const dirty = [...saveState.sources.entries()].find(([, v]) => v.dirty);
     if (dirty) return { state: 'dirty', detail: typeof dirty[1].dirty === 'string' ? dirty[1].dirty : '' };
@@ -587,6 +587,11 @@
   };
   /** Modifiche esistenti ma non ancora affidate al salvataggio (es. registrazione in corso). */
   HSW.setDirty = (name, dirty) => { source(name).dirty = dirty; renderSaveStatus(); };
+  /**
+   * L'errore di trackSave finisce quando la stessa fonte salva qualcosa, qualunque cosa sia. Chi sa che cosa non si è salvato lo
+   * dice qui: error finché è da salvare, null quando non lo è più (si è scaricato, buttato via, eliminato con il suo documento).
+   */
+  HSW.setFailed = (name, error) => { source(name).error = error; renderSaveStatus(); };
   HSW.saveStatus = () => aggregate();
   // Avviso di uscita solo quando qualcosa non è confermato: nessuna scrittura
   // viene avviata alla chiusura (non sarebbe garantita).

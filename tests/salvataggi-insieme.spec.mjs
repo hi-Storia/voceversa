@@ -5,6 +5,8 @@
 // di una traccia non salvata spariva appena riusciva altro. E «Annulla», premuto due volte, rimetteva due volte la traccia
 // eliminata. Il ritardo lo mette il test (gates.mjs). Gesti reali; si guarda che cosa c'è nell'archivio del browser, nel file
 // .vove e dopo una ricarica.
+// La barra in basso (28/12/2026) ricordava l'ultimo salvataggio di ogni parte, non che cosa era rimasto da salvare: diceva «non
+// riuscito» anche quando ciò che non si era salvato era stato scaricato o buttato via, e «Salvato» appena riusciva altro.
 // Con il microfono: salvataggi-insieme-mic.spec.mjs.
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
@@ -18,7 +20,9 @@ test.describe.configure({ timeout: 90_000 });
 
 const PIAZZA = 'Una mattina in piazza', BENVENUTO = 'Benvenuto';
 const FULL = 'nel browser non c\'è più spazio';
-const saved = page => expect(page.locator('#saveStatus')).toHaveAttribute('data-state', 'saved');
+/** La barra in basso: 'saved', 'saving', 'dirty' (da salvare), 'failed'. Se non è 'saved', chiudendo la pagina il browser chiede conferma. */
+const bar = (page, state) => expect(page.locator('#saveStatus')).toHaveAttribute('data-state', state);
+const saved = page => bar(page, 'saved');
 const problems = async page => (await notices(page)).filter(n => /^(error|warning)/.test(n));
 const entry = (page, words) => page.locator('.hs-dy-entry').filter({ hasText: words });
 const undo = page => page.locator('#hsDyUndo');
@@ -254,8 +258,12 @@ test('due take insieme, e la prima non si riesce a salvare: si può scaricare, n
   await full(page, 'la prima');
   await release(page, 'audio');
   await expect(page.locator('#hsAsk')).toContainText(FULL);
+  await expect(page.locator('#hsRecStatus')).toContainText('Take salvata'); // la seconda; la prima è ancora da scaricare
+  await bar(page, 'failed');
+  await expect(page.locator('#saveStatus')).toHaveAttribute('title', `Registrazioni: ${FULL}. Esporta il lavoro per non perderlo.`);
   const { buffer } = await download(page, () => page.locator('#hsAskOk').click());
   expect(buffer.length).toBe(toneWav(330, 1).length);
+  await saved(page);
   const left = { takes: ['la seconda'], chosen: ['la seconda'] };
   await holds(page, left);
   await shows(page, 1);
@@ -263,6 +271,41 @@ test('due take insieme, e la prima non si riesce a salvare: si può scaricare, n
   await projectLoaded(page);
   await holds(page, left);
   await shows(page, 1);
+});
+
+test('due take insieme, e non si riesce a salvare nessuna delle due: finché una finestra è aperta c’è una voce da scaricare', async ({ page }) => {
+  await start(page);
+  await hold(page, 'audio');
+  await bring(page, 0, 'la prima');
+  await bring(page, 0, 'la seconda');
+  await full(page, 'la seconda');
+  await full(page, 'la prima'); // è quella che si scrive prima
+  await release(page, 'audio');
+  await expect(page.locator('#hsAsk')).toHaveCount(2);
+  for (const left of [1, 0]) {
+    await bar(page, 'failed');
+    await page.locator('#hsAskCancel').last().click();
+    await expect(page.locator('#hsAsk')).toHaveCount(left);
+  }
+  await saved(page);
+  await holds(page, {});
+});
+
+test('due voci si leggono insieme: salvata la prima, la barra non dice «Salvato» finché non lo è anche l’altra', async ({ page }) => {
+  await start(page);
+  await hold(page, 'decode');
+  for (const [n, name] of [[0, 'la A'], [1, 'la B']]) {
+    await page.locator('.hs-rec-item').nth(n).click();
+    await page.locator('#hsImportAudio').setInputFiles({ name: name + '.wav', mimeType: 'audio/wav', buffer: toneWav(330, 1) });
+    await waits(page, 'decode', n + 1);
+  }
+  await page.evaluate(() => window.__gate.decode.queue.shift()()); // la prima è letta, l'altra non ancora
+  await holds(page, { takes: ['la A'], chosen: ['la A'] });
+  await expect(page.locator('.hs-rec-item').first().locator('.hs-rec-state')).toHaveText('✓');
+  await bar(page, 'saving');
+  await release(page, 'decode');
+  await saved(page);
+  await holds(page, { takes: ['la A', 'la B'], chosen: ['la A', 'la B'] });
 });
 
 test('una traccia non si riesce a salvare, e intanto se ne ripensa un’altra: il ripensamento resta, e la traccia si salva riprovando', async ({ page }) => {
@@ -459,10 +502,12 @@ test('una traccia non si salva, si riprova e non riesce ancora, e la si butta vi
   expect(await messages(page)).toEqual([]);
   await fail(page);
   await expect.poll(() => messages(page)).toEqual([UNSAVED]);
+  await bar(page, 'failed');
   await page.locator('#hsDyCancel').click();
   await page.locator('#hsAskOk').click();
   await expect(page.locator('#hsDyText')).toHaveValue('');
   expect(await messages(page)).toEqual([]);
+  await saved(page);
   await trace(page, 'Un’altra');
   await expect.poll(() => messages(page)).toEqual([KEPT]);
 });
@@ -488,6 +533,23 @@ test('un ripensamento non si salva, poi si salva una traccia: che non è salvato
   await expect(entry(page, 'La prima').locator('.hs-dy-later')).toContainText('Ripensandoci');
   expect(await messages(page)).not.toContain(RETHOUGHT);
   await holds(page, { diary: ['La prima + Ripensandoci', 'La seconda'] });
+});
+
+test('un ripensamento non si salva e lo si annulla, una traccia non si riesce a eliminare: non resta nulla da salvare, e la barra lo dice', async ({ page }) => {
+  await start(page);
+  for (const t of ['La prima', 'La seconda']) { await trace(page, t); await expect(entry(page, t)).toHaveCount(1); }
+  await full(page, 'La prima');
+  await rethink(page, 'La prima', 'Ripensandoci');
+  await expect.poll(() => messages(page)).toEqual([RETHOUGHT]);
+  await bar(page, 'failed');
+  await page.locator('.hs-dy-later-form').getByRole('button', { name: 'Annulla' }).click();
+  await saved(page);
+  await full(page, 'La seconda');
+  await entry(page, 'La prima').locator('.hs-danger').click();
+  await expect(page.locator('#hsDyMsg')).toHaveText(`Eliminazione non riuscita: ${FULL}`);
+  await expect(entry(page, 'La prima')).toHaveCount(1);
+  await saved(page);
+  await holds(page, { diary: ['La prima', 'La seconda'] });
 });
 
 // ------------------------------------------------------------------ 3. «Annulla» di una traccia eliminata
@@ -567,6 +629,24 @@ test('la traccia non si riesce a riscrivere: «Annulla» resta, con il cursore, 
   expect(await page.evaluate(() => window.HSW.core.editorEl.innerHTML)).toBe(sheet);
 });
 
+test('«Annulla» non riesce, poi si salva un’altra traccia: quella eliminata è ancora solo in memoria, e la barra non dice «Salvato»', async ({ page }) => {
+  await removed(page);
+  await full(page, 'La prima');
+  await undo(page).click();
+  await expect(page.locator('#hsDyMsg')).toContainText(FULL);
+  await bar(page, 'failed');
+  await trace(page, 'La quarta');
+  await expect(entry(page, 'La quarta')).toHaveCount(1);
+  await bar(page, 'dirty');
+  await selectDocByTitle(page, BENVENUTO);
+  await bar(page, 'dirty'); // chiudendo la pagina da qui la si perderebbe
+  await selectDocByTitle(page, PIAZZA);
+  await undo(page).click();
+  await expect(entry(page, 'La prima')).toHaveCount(1);
+  await saved(page);
+  await holds(page, { diary: [...TRACES, 'La quarta'] });
+});
+
 test('«Annulla» non riesce perché manca spazio: si può uscire dal documento a liberarne, e tornando si riprova', async ({ page }) => {
   await removed(page);
   for (const leaving of [true, false]) { // l'errore arriva quando si è già usciti, oppure prima
@@ -603,6 +683,7 @@ for (const [name, wipe] of [['il documento', page => deleteDoc(page, PIAZZA)], [
     await undo(page).click();
     await expect(page.locator('#hsDyMsg')).toContainText(FULL);
     await wipe(page);
+    await saved(page);
     await page.locator('#importFile').setInputFiles(backup.path); // stesso identificativo
     await page.locator('#confirmOk').click();
     await selectDocByTitle(page, BENVENUTO);
@@ -612,6 +693,20 @@ for (const [name, wipe] of [['il documento', page => deleteDoc(page, PIAZZA)], [
     await expect(undo(page)).toHaveCount(0);
   });
 }
+
+test('«Annulla» non riesce, e un backup senza quel documento prende il posto di tutto: la traccia non si raggiunge più, e non è da salvare', async ({ page }) => {
+  await removed(page);
+  const all = JSON.parse((await download(page, () => page.evaluate(() => document.querySelector('#exportAllBtn').click()))).buffer);
+  all.docs = all.docs.filter(d => !d.title.startsWith(PIAZZA));
+  await full(page, 'La prima');
+  await undo(page).click();
+  await expect(page.locator('#hsDyMsg')).toContainText(FULL);
+  await bar(page, 'failed');
+  await page.locator('#importFile').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(all)) });
+  await page.locator('#confirmOk').click();
+  await expect(page.locator('#hswTitle')).toHaveValue(new RegExp(BENVENUTO));
+  await saved(page);
+});
 
 test('«Annulla» di una traccia che nel progetto c’è già: non se ne aggiunge un’altra', async ({ page }) => {
   const first = await removed(page);

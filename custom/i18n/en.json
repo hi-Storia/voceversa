@@ -1278,7 +1278,6 @@
   "«{0}» è troppo grande (massimo 200 MB).": "“{0}” is too large (200 MB maximum).",
   "«{0}» è vuoto o incompleto.": "“{0}” is empty or incomplete.",
   "Salvataggio della take…": "Saving take…",
-  "Take da salvare": "Unsaved take",
   "audio non leggibile": "unreadable audio",
   "Il file non è un audio leggibile da questo browser ({0}).": "This browser cannot read the audio file ({0}).",
   "formato sconosciuto": "unknown format",

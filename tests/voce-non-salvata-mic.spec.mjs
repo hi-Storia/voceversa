@@ -3,6 +3,9 @@
 // documento, e se il progetto del documento nuovo arrivava dopo non lo si vedeva mai. Adesso lo chiede una finestra,
 // dovunque si sia. E il microfono che si stacca (qui la sorgente finta di Chromium): il registratore si ferma da sé, e
 // «Ferma e salva» lo aspettava per sempre.
+// La barra in basso (28/12/2026) restava su «Salvataggio non riuscito» anche dopo aver scaricato la voce, finché non se ne
+// salvava un'altra; e se intanto se ne salvava un'altra diceva «Salvato» con la prima ancora da scaricare. Adesso dice di
+// ogni voce, finché non si è deciso.
 import { test, expect } from '@playwright/test';
 import { openApp, newDoc, projectLoaded, selectDocByTitle, deleteDoc, download, press, recordNotices, notices } from './helpers.mjs';
 import { openDemo, view, studioState, idbCount, withoutDoc } from './studio-helpers.mjs';
@@ -46,6 +49,8 @@ const recorder = page => page.evaluate(() => { const r = window.HSW.studioApi.st
 const microphones = page => page.evaluate(() => window.HSW.studioApi.activeStreams());
 const status = page => page.locator('#hsRecStatus');
 const ask = page => page.locator('#hsAsk');
+/** La barra in basso: 'saved', 'saving', 'dirty' (da salvare), 'failed'. Se non è 'saved', chiudendo la pagina il browser chiede conferma. */
+const bar = (page, state) => expect(page.locator('#saveStatus')).toHaveAttribute('data-state', state);
 async function record(page) {
   await page.locator('#hsRecBtn').click();
   await expect.poll(() => recorder(page), { timeout: 10_000 }).toBe('registra');
@@ -66,10 +71,12 @@ async function offered(page, onward, why = FULL) {
   await page.keyboard.press('Escape');
   await page.mouse.click(8, 300);
   await expect(ask(page)).toBeVisible();
+  await bar(page, 'failed');
   const { name, buffer } = await download(page, () => page.locator('#hsAskOk').click());
   expect(name).toMatch(onward ? /^take-A-\d+\.wav$/ : /^take-\d+\.(webm|ogg|m4a|wav)$/);
   expect(buffer.length).toBeGreaterThan(2000);
   await expect(ask(page)).toHaveCount(0);
+  await bar(page, 'saved'); // scaricata: non c'è più nulla da salvare
   expect([(await idbCount(page)).audio, await microphones(page)]).toEqual([0, 0]);
 }
 
@@ -137,7 +144,9 @@ for (const [mode, onward] of MODES) {
     await again();
     await expect(ask(page)).toContainText('Registrazione non salvata');
     await goesOn();
+    await bar(page, 'failed');
     await page.locator('#hsAskCancel').click();
+    await bar(page, 'dirty'); // di quella si è deciso, questa si sta registrando
     await full(page, '');
     await stop(page);
     await expect(status(page)).toContainText(onward ? 'Sessione conclusa: una take salvata (A).' : 'Take salvata');
@@ -157,6 +166,47 @@ for (const [mode, onward] of MODES) {
     expect((await studioState(page)).project.takes).toHaveLength(1);
   });
 }
+
+/** Registrando di seguito, la voce del brano A non si salva, e si legge già il B. */
+async function lose(page) {
+  await start(page, true);
+  await full(page);
+  await record(page);
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('#hsRecSaved')).toContainText('A non salvato');
+  await bar(page, 'failed');
+  await full(page, '');
+}
+test('di seguito, la prima voce non si salva e la seconda sì: finché la finestra è aperta la barra non dice «Salvato», e chiudendo la pagina si avvisa', async ({ page }) => {
+  await lose(page);
+  await expect.poll(() => recorder(page), { timeout: 10_000 }).toBe('registra');
+  await stop(page);
+  await expect(ask(page)).toContainText('non salvate: A');
+  await expect(status(page)).toContainText('una take salvata (B)');
+  await bar(page, 'failed');
+  const asked = page.waitForEvent('dialog');
+  await page.close({ runBeforeUnload: true });
+  const leaving = await asked;
+  expect(leaving.type()).toBe('beforeunload');
+  await leaving.dismiss(); // si resta: la voce è ancora lì
+  await page.locator('#hsAskCancel').click();
+  await expect(ask(page)).toHaveCount(0);
+  await bar(page, 'saved');
+  page.on('dialog', d => d.dismiss()); // se il browser chiedesse, la pagina non si chiuderebbe
+  const closed = page.waitForEvent('close', { timeout: 10_000 });
+  await page.close({ runBeforeUnload: true });
+  await closed;
+});
+
+test('di seguito, una voce non si salva, e registrando si elimina il documento: se ne va con lui, e non resta niente da salvare', async ({ page }) => {
+  await lose(page);
+  await deleteDoc(page, PIAZZA);
+  await projectLoaded(page);
+  await expect.poll(() => microphones(page)).toBe(0);
+  await bar(page, 'saved');
+  await expect(ask(page)).toHaveCount(0);
+  expect(await withoutDoc(page)).toEqual([]);
+});
 
 test('un registratore lento a chiudersi, e intanto si registra di nuovo: la voce nuova continua', async ({ page }) => {
   await start(page, false);

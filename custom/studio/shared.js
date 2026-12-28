@@ -246,12 +246,19 @@ async function saveNow(project) {
   }
   try {
     await store.putProject(project);
-    S.saveError = null;
   } catch (e) {
-    S.saveError = e;
+    if (store.isDeleted(project.docId)) return; // eliminato mentre lo si scriveva
+    unsaved = project.docId;
     core.notify('error', uiText('Partitura NON salvata: ') + e.message);
     throw e;
   }
+}
+let unsaved = null; // di quale documento è l'ultima partitura che non si è riusciti a salvare
+/** Quel documento non c'è più, eliminato o sostituito da un backup: con lui se n'è andato ciò che era da salvare. */
+export function forgetUnsaved() {
+  if (!unsaved || core.docs.docs.some(d => d.id === unsaved)) return;
+  unsaved = null;
+  HSW.setFailed(uiText('Partitura e montaggio'), null);
 }
 const writes = new Map(); // docId → chi sta scrivendo il suo progetto adesso
 /**

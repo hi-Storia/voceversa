@@ -2,9 +2,10 @@
 // L'indicatore "Salvato nel browser" deve riflettere sia il documento
 // (localStorage) sia il progetto Studio (IndexedDB). window.__hsSaveDelay
 // rallenta le scritture di Studio per osservare lo stato intermedio.
+// Le voci, il Diario: voce-non-salvata-mic.spec.mjs e salvataggi-insieme.spec.mjs.
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
-import { openApp, editor, newDoc, download, storedDocs, selectDocByTitle } from './helpers.mjs';
+import { openApp, editor, newDoc, download, storedDocs, selectDocByTitle, deleteDoc, deleteAll, recordNotices, notices } from './helpers.mjs';
 import { openDemo, openBrano, studioState, exportMenu, studioReady } from './studio-helpers.mjs';
 
 const status = page => page.locator('#saveStatus');
@@ -157,6 +158,66 @@ test('scrittura di Studio fallita: stato persistente finché un salvataggio non 
   await page.evaluate(() => { window.__failProjects = false; });
   await addInterpretation(page, 1, 'Secondo tentativo');
   await expect(status(page)).toHaveAttribute('data-state', 'saved');
+});
+
+const PIAZZA = 'Una mattina in piazza', PORTO = 'Temporale sul porto';
+for (const [how, wipe] of [
+  ['si elimina il documento', page => deleteDoc(page, PIAZZA)],
+  ['si elimina il documento dopo averlo lasciato', async page => { await selectDocByTitle(page, PORTO); await expect(status(page)).toHaveAttribute('data-state', 'failed'); await deleteDoc(page, PIAZZA); }],
+  ['si eliminano tutti i documenti', deleteAll],
+  ['un backup senza quel documento prende il posto di tutto', async page => {
+    const all = JSON.parse((await download(page, () => page.evaluate(() => document.querySelector('#exportAllBtn').click()))).buffer);
+    all.docs = all.docs.filter(d => !d.title.startsWith(PIAZZA));
+    await page.locator('#importFile').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(all)) });
+    await page.locator('#confirmOk').click();
+    await expect(page.locator('#hswTitle')).toHaveValue(new RegExp(PORTO));
+  }]
+]) {
+  test(`partitura non salvata, e ${how}: non c’è più nulla da salvare, e l’avviso finisce`, async ({ page }) => {
+    await openApp(page);
+    await openDemo(page, 'articolato'); // si aprirà questo, che ha già il suo progetto: nessun altro salvataggio farebbe finire l'avviso
+    await newDoc(page);
+    await openDemo(page);
+    await page.evaluate(() => {
+      const { put } = IDBObjectStore.prototype;
+      IDBObjectStore.prototype.put = function () { if (this.name === 'projects') throw new DOMException('Spazio esaurito (simulato)', 'QuotaExceededError'); return put.apply(this, arguments); };
+    });
+    await addInterpretation(page, 0, 'Più lento');
+    await expect(status(page)).toHaveAttribute('data-state', 'failed');
+    await deleteDoc(page, 'Senza titolo'); // un altro: la modifica è ancora da salvare
+    await expect(status(page)).toHaveAttribute('data-state', 'failed');
+    await wipe(page);
+    await studioReady(page);
+    await expect(status(page)).toHaveAttribute('data-state', 'saved');
+  });
+}
+
+test('si elimina il documento mentre la sua partitura si scrive, e non riesce: non è un errore', async ({ page }) => {
+  await recordNotices(page);
+  await openApp(page);
+  await openDemo(page);
+  await expect(status(page)).toHaveAttribute('data-state', 'saved');
+  await page.evaluate(() => { // come Chromium: accetta la scrittura, e la annulla dopo un po'; qui quando lo dice il test
+    const { put } = IDBObjectStore.prototype;
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+      if (this.name !== 'projects') return request;
+      const go = () => {
+        window.__writing = true;
+        if (!window.__fail) { this.count().onsuccess = go; return; }
+        Object.defineProperty(this.transaction, 'error', { value: new DOMException('', 'QuotaExceededError') });
+        this.transaction.abort();
+      };
+      go();
+      return request;
+    };
+  });
+  await addInterpretation(page, 0, 'Più lento');
+  await page.waitForFunction(() => window.__writing);
+  await deleteDoc(page, PIAZZA);
+  await page.evaluate(() => { window.__fail = true; });
+  await expect(status(page)).toHaveAttribute('data-state', 'saved');
+  expect((await notices(page)).filter(n => /^error/.test(n))).toEqual([]);
 });
 
 test('documento non salvabile (spazio esaurito): stato fallito, non "Salvato"', async ({ page }) => {
