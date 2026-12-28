@@ -28,7 +28,7 @@ import { uiText } from './i18n.js';
 // Riconosce solo file identici byte per byte: lo stesso suono ricodificato
 // ha un'impronta diversa e non viene riconosciuto.
 
-import { S, $, h, esc, core, sicon, icon, store, A, M, previewSample, stopPreview, fetchBytes, download, hooks, catalogEntries } from './shared.js';
+import { S, $, h, esc, core, sicon, icon, store, A, M, previewSample, stopPreview, fetchBytes, download, hooks, catalogEntries, allProjects } from './shared.js';
 
 export const NATURE = { sintetico: uiText('Sintetico'), documentaria: uiText('Registrazione documentaria'), ricostruzione: uiText('Ricostruzione sonora'), propria: uiText('Suono tuo') };
 const NATURE_HINT = {
@@ -238,7 +238,7 @@ const refersTo = (p, id) => (p.cues || []).some(c => c.sample === id) || (p.free
  */
 export async function usageOf(id) {
   try {
-    const projects = (await store.listProjects()).map(p => (S.project && p.docId === S.project.docId ? S.project : p));
+    const projects = (await allProjects()).map(p => (S.project && p.docId === S.project.docId ? S.project : p));
     if (S.project && !projects.some(p => p.docId === S.project.docId)) projects.push(S.project);
     const used = projects.filter(p => refersTo(p, id));
     const draft = !!S.editingCue && S.editingCue.sample === id;

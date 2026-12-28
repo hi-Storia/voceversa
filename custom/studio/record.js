@@ -5,7 +5,7 @@ import { uiText } from './i18n.js';
 // Le registrazioni originali non vengono mai modificate: volume, tagli e
 // dissolvenze si applicano nel montaggio.
 
-import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, inTurn, ready, here, tooLate, download } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, store, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, blankGuide, inTurn, writeProject, ready, here, tooLate, download } from './shared.js';
 import { cueSummary } from './score.js';
 import { notesOfBrano } from './notes.js';
 import { measureBuffer } from './post.js';
@@ -932,7 +932,7 @@ async function writeTake(blob, { brano, hash, text, source, mime, name, project 
     await inTurn(project, async now => { // leggendo il file si può aver lasciato il documento, ed esserci tornati
       now.takes.push(take);
       if (!now.selectedTakes[brano]) now.selectedTakes[brano] = take.id;
-      try { if (!gone()) await store.putProject(now); } catch (e) { // si toglie subito: la modifica seguente la salverebbe senza il suo file
+      try { if (!gone()) await writeProject(now); } catch (e) { // si toglie subito: la modifica seguente la salverebbe senza il suo file
         now.takes = now.takes.filter(t => t.id !== take.id);
         if (now.selectedTakes[brano] === take.id) delete now.selectedTakes[brano]; // altrimenti la prossima non si sceglierebbe da sé
         throw e;
@@ -1055,7 +1055,7 @@ function deleteTake(b, t, i) {
         const next = now.selectedTakes[b.id];
         // Se la cancellazione del file non riesce, si completa lasciando il documento o alla riapertura.
         now.pendingAudioDelete = [...(now.pendingAudioDelete || []), t.audio];
-        try { await store.putProject(now); } catch (e) { // torna dov'era: il salvataggio seguente la eliminerebbe, dopo aver detto di no
+        try { await writeProject(now); } catch (e) { // torna dov'era: il salvataggio seguente la eliminerebbe, dopo aver detto di no
           now.takes.splice(at, 0, old);
           if (chosen && now.selectedTakes[b.id] === next) now.selectedTakes[b.id] = t.id;
           now.pendingAudioDelete = now.pendingAudioDelete.filter(id => id !== t.audio);

@@ -227,8 +227,8 @@ export function persist(project = S.project) {
   if (!project) return saveQueue;
   const job = saveQueue.then(() => saveProject(project));
   lastSave.set(project.docId, job);
-  // L'indicatore "Salvato nel browser" aspetta la conferma di IndexedDB.
-  HSW.trackSave(uiText('Partitura e montaggio'), job).catch(() => {});
+  // L'indicatore "Salvato nel browser" aspetta la conferma di IndexedDB. Sa solo dell'ultimo salvataggio: il resto lo dice syncUnsaved.
+  HSW.trackSave(uiText('Partitura e montaggio'), job).catch(() => {}).then(syncUnsaved);
   saveQueue = job.catch(() => {});
   return saveQueue;
 }
@@ -245,21 +245,48 @@ async function saveNow(project) {
     delete project._virtual;
   }
   try {
-    await store.putProject(project);
+    await writeProject(project);
   } catch (e) {
     if (store.isDeleted(project.docId)) return; // eliminato mentre lo si scriveva
-    unsaved = project.docId;
-    core.notify('error', uiText('Partitura NON salvata: ') + e.message);
+    const left = { project, error: e };
+    unsaved.set(project.docId, left);
+    core.notify('error', uiText('Partitura NON salvata: ') + why(left));
     throw e;
   }
 }
-let unsaved = null; // di quale documento è l'ultima partitura che non si è riusciti a salvare
-/** Quel documento non c'è più, eliminato o sostituito da un backup: con lui se n'è andato ciò che era da salvare. */
-export function forgetUnsaved() {
-  if (!unsaved || core.docs.docs.some(d => d.id === unsaved)) return;
-  unsaved = null;
-  HSW.setFailed(uiText('Partitura e montaggio'), null);
+/**
+ * Progetti che non si è riusciti a salvare: docId → { project, error }. Finché uno è qui il progetto di quel documento è questo, e
+ * nell'archivio ce n'è uno più vecchio (projectOf): lo si ritrova tornando nel documento, quando si riprova a salvarlo, e su questo
+ * scrive chi finisce tardi. Ne esce quando è salvo, o se il suo documento non c'è più (syncUnsaved).
+ */
+export const unsaved = new Map();
+/** Perché non si è salvato, e di quale documento, se non è quello che si vede. */
+function why({ project: { docId }, error }) {
+  const doc = docId !== core.docs.currentId && core.docs.docs.find(d => d.id === docId);
+  return doc ? error.message.replace(/\.?$/, '. ') + uiText`Documento «${doc.title || uiText('Senza titolo')}».` : error.message;
 }
+/** La barra in basso dice che cosa è rimasto da salvare. Di un documento che non c'è più, eliminato o sostituito da un backup, nulla. */
+export function syncUnsaved() {
+  for (const docId of unsaved.keys()) if (!core.docs.docs.some(d => d.id === docId)) unsaved.delete(docId);
+  const [first] = unsaved.values();
+  HSW.setFailed(uiText('Partitura e montaggio'), first ? new Error(why(first)) : null);
+}
+/** Scrive il progetto nell'archivio. Riuscito, è salvo tutto ciò che contiene, anche ciò che prima non si era riusciti a salvare. */
+export async function writeProject(project, files, needs) {
+  await store.putProject(project, files, needs);
+  if (unsaved.delete(project.docId)) syncUnsaved();
+}
+/**
+ * Il progetto di un documento com'è adesso, nell'archivio o ancora solo qui (unsaved). Quello che è solo qui si dà in copia, come
+ * se lo si leggesse: ciò che vi si aggiunge e poi non si riesce a scrivere non deve restarci. E si dà dopo che ha finito chi lo
+ * sta scrivendo: se ci è riuscito, l'ultima versione è nell'archivio.
+ */
+export function projectOf(docId) {
+  if (!unsaved.has(docId)) return store.getProject(docId);
+  return alone(docId, () => (unsaved.has(docId) ? JSON.parse(JSON.stringify(unsaved.get(docId).project)) : store.getProject(docId)));
+}
+/** I progetti di tutti i documenti, come li dà projectOf. */
+export const allProjects = async () => [...(await store.listProjects()).filter(p => !unsaved.has(p.docId)), ...[...unsaved.values()].map(u => u.project)];
 const writes = new Map(); // docId → chi sta scrivendo il suo progetto adesso
 /**
  * Il progetto di un documento lo scrive uno alla volta: chi vi aggiunge una take o una traccia, e la toglie se non ci riesce, e
@@ -397,7 +424,7 @@ export async function latest(project) {
     if (docId === core.docs.currentId) await whenReady();
     if (S.project && S.project.docId === docId) return S.project;
     await flushSaves();
-    const p = await store.getProject(docId);
+    const p = await projectOf(docId);
     if (docId !== core.docs.currentId) return p ? M.upgradeProject(p) : project; // riaperto proprio adesso: si ricomincia
   }
 }

@@ -33,7 +33,7 @@ import { uiText } from './i18n.js';
 //   - il diario non entra nel testo, nella Partitura, nella composizione né
 //     nell'audio esportato.
 
-import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, unread, unreadBox, inTurn } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, unread, unreadBox, inTurn, writeProject } from './shared.js';
 import { selection, excerpt } from './score.js';
 import { recPrefs, stopTakeAudio, stopMonitor } from './record.js';
 import { ask } from './library.js';
@@ -492,7 +492,7 @@ async function commit(change, files = [], project = S.project, needs = []) {
     try {
       now.diary = change(before.slice());
       delete now._virtual; // un documento con il solo diario ha qualcosa da conservare
-      await store.putProject(now, files, needs);
+      await writeProject(now, files, needs);
     } catch (e) {
       now.diary = before;
       if (virtual) now._virtual = true;

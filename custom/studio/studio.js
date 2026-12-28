@@ -7,7 +7,7 @@ import { uiText } from './i18n.js';
 // · montage (montaggio) · library (biblioteca) · mp3 (esportazione MP3)
 // · diary (diario di lavoro).
 
-import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, savesOf, forgetUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
+import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, savesOf, projectOf, unsaved, syncUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey, closeScoreDialogs } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, setAsideTab } from './notes.js';
 import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
@@ -60,9 +60,12 @@ function completeDeletions(p) {
   const ids = ((p && p.pendingAudioDelete) || []).filter(id => !inUse.includes(id));
   if (!ids.length) return;
   for (const id of ids) A.forgetBuffer('audio:' + id);
-  store.whenClosed(p.docId, async () => { await flushSaves(); await store.purgeAudio(p.docId, ids); })
-    .then(() => { p.pendingAudioDelete = p.pendingAudioDelete.filter(id => !ids.includes(id)); })
-    .catch(e => console.warn('[Studio]', e));
+  store.whenClosed(p.docId, async () => {
+    await flushSaves();
+    if (unsaved.has(p.docId)) return; // l'eliminazione stessa non si è salvata: nell'archivio quelle registrazioni ci sono ancora
+    await store.purgeAudio(p.docId, ids);
+    p.pendingAudioDelete = p.pendingAudioDelete.filter(id => !ids.includes(id));
+  }).catch(e => console.warn('[Studio]', e));
 }
 
 /**
@@ -90,7 +93,7 @@ async function purgeOldAudio() {
 let started = false; // catalogo e suoni propri caricati: senza, il progetto non si può mostrare
 async function loadDocProject() {
   trackOpen(); // da subito, prima di ogni attesa: il testo si può già scrivere
-  forgetUnsaved();
+  syncUnsaved();
   if (S.opening) S.opening.unread = false; // non si era letto: si riprova
   leaveDiaryDoc(); renderDiary(); // e il Diario del documento lasciato non è più lì, né da leggere né da correggere
   closeExportDialog(); // il titolo era il suo, l'audio sarebbe dell'altro
@@ -120,7 +123,7 @@ async function loadDocProject() {
   // prima, che al salvataggio seguente prenderebbe il posto di quella nuova.
   await savesOf(docId);
   // Anche quello di una versione più recente non si sa leggere (upgradeProject).
-  try { p = await store.getProject(docId); project = p && M.upgradeProject(p); } catch (e) { failed = true; console.warn('[Studio]', e); }
+  try { p = await projectOf(docId); project = p && M.upgradeProject(p); } catch (e) { failed = true; console.warn('[Studio]', e); }
   // Un altro cambio di documento è arrivato nel frattempo: questa risposta è vecchia.
   if (token !== S.loadToken || core.docs.currentId !== docId) return;
   S.docId = docId;
@@ -154,6 +157,7 @@ async function loadDocProject() {
   const empty = S.resolved.orphans.filter(id => M.materialsOf(S.project, id).total === 0 && !(S.project.brani[id] || {}).lost);
   if (empty.length) { for (const id of empty) delete S.project.brani[id]; resolve(); persist(); }
   S.knownOrphans = new Set(orphansWithMaterials().map(o => o.id));
+  if (unsaved.has(docId)) persist(); // si è tornati dove qualcosa non si era salvato: è ancora qui (projectOf), e si riprova
   // Eliminazioni rimaste in sospeso perché la pagina è stata chiusa: non si annullano più. La
   // richiesta viene prima del blocco di questa scheda, altrimenti aspetterebbe sé stessa.
   completeDeletions(S.project);
@@ -475,7 +479,7 @@ async function exportCollectionFile() {
   const docs = core.docs.docs.slice();
   if (!docs.length) { core.notify('info', uiText('Non ci sono documenti in questo browser.')); return; }
   // Letti uno alla volta: se il browser non riesce con uno (null), si vede quale e gli altri si possono esportare.
-  const projects = new Map(await Promise.all(docs.map(async d => [d.id, d.id === S.docId ? S.project : await store.getProject(d.id).catch(() => null)])));
+  const projects = new Map(await Promise.all(docs.map(async d => [d.id, d.id === S.docId ? S.project : await projectOf(d.id).catch(() => null)])));
   const rows = docs.map(d => {
     const p = projects.get(d.id);
     if (p === null) return pickRow('hsCollDoc', d.id, d.title || uiText('Senza titolo'), uiText('il browser non riesce a leggere il suo progetto'), true);
@@ -892,8 +896,9 @@ async function init() {
   document.addEventListener('hsw:input', e => { trackInput(!!(e.detail && e.detail.replaced)); if (S.project && !waiting()) resolveSoon(); });
   document.addEventListener('hsw:doc', () => loadDocProject());
   // Anche i documenti eliminati mentre Studio si carica: il loro progetto e le loro voci non devono restare nel browser.
-  document.addEventListener('hsw:docdeleted', e => { dropMirror(e.detail.id); forgetUnsaved(); store.deleteProject(e.detail.id).catch(err => console.warn('[Studio]', err)); });
-  document.addEventListener('hsw:alldeleted', () => { if (S.project) store.markDeleted(S.project.docId); store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
+  document.addEventListener('hsw:docdeleted', e => { dropMirror(e.detail.id); syncUnsaved(); store.deleteProject(e.detail.id).catch(err => console.warn('[Studio]', err)); });
+  // Un documento che non si è mai riusciti a salvare clearAll non lo trova: una sua voce ancora in lettura resterebbe nel browser.
+  document.addEventListener('hsw:alldeleted', () => { if (S.project) store.markDeleted(S.project.docId); for (const docId of unsaved.keys()) store.markDeleted(docId); store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
   buildShell();
   initAside();
   document.addEventListener('keydown', e => {
