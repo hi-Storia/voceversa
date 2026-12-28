@@ -69,6 +69,9 @@ export async function newDoc(page) {
     await page.locator('#newDocSidebarBtn').click();
     if (!wasOpen) await page.locator('#hswBrand').click();
     await projectLoaded(page);
+    // Chiudendosi il pannello sposta il foglio. Se è ancora in movimento, al terzo tentativo Playwright lo fa scorrere per il
+    // clic, e le prime righe restano sotto la barra degli strumenti: i clic seguenti premerebbero i suoi pulsanti.
+    await page.evaluate(() => Promise.all([...document.querySelectorAll('.side-panel')].flatMap(p => p.getAnimations()).map(a => a.finished.catch(() => {}))));
   } else await page.locator('#newDocBtn').click();
   await expect(editor(page)).toHaveText('');
   await editor(page).click();
