@@ -299,6 +299,13 @@
       queueMicrotask(() => emit('hsw:doc', { id: this.currentId }));
       return r;
     });
+    // Riaprendo la pagina il core legge i documenti e lascia vuota la storia di Annulla: la prima modifica ne diventava l'inizio, e non si
+    // annullava più nemmeno se era tutto il testo cancellato. Anche qui parte dal testo che compare.
+    wrap(DocumentStore.prototype, 'DocumentStore', 'load', orig => function () {
+      const r = orig.apply(this, arguments);
+      this.resetHistory(this.current.content);
+      return r;
+    });
     wrap(DocumentStore.prototype, 'DocumentStore', 'rename', orig => function (id, title) {
       const tt = (title || '').trim();
       return orig.call(this, id, tt && tt !== 'Untitled' ? tt : UNTITLED);
@@ -359,6 +366,68 @@
       return r;
     });
   } else problem(uiText('Classe Editor non trovata'));
+
+  // 2.3 bis Annulla e Ripeti: il cursore. Il core riscrive tutto il foglio, e la sua cronologia ricorda i testi ma non dove si era: il
+  //     cursore finiva all'inizio del documento, con ciò che si scriveva dopo. Ogni passo ricorda ora la selezione prima e dopo la modifica.
+  //     Un punto è ciò che lo precede (lettere, a capo, immagini), non un nodo: nel foglio riscritto i nodi sono altri, e non sempre gli
+  //     stessi (intorno a un elenco appena creato compaiono due paragrafi vuoti, dove non si scrive).
+  if (has('DocumentStore') && has('UI')) {
+    const steps = []; // uno per ogni testo di docs.history: { before, after }
+    let seen = null;  // la selezione del foglio, l'ultima volta che c'era: mentre arriva una modifica è ancora quella di prima
+    const BOX = 'td, th, li', PLACE = `br, hr, img, :is(${BOX}):empty`; // senza testo, ma occupano un posto; in una cella o voce vuota si scrive
+    /** Quanto c'è fra l'inizio di box e un punto. */
+    const count = (box, node, offset) => {
+      const r = document.createRange();
+      r.setStart(box, 0); r.setEnd(node, offset);
+      return r.toString().length + [...box.querySelectorAll(PLACE)].filter(x => r.intersectsNode(x)).length;
+    };
+    /** Un punto del foglio: quanto lo precede, e se sta con ciò che segue (l'inizio di una riga non è la fine di quella sopra). */
+    const measure = (node, offset) => ({ n: count(editor.editorEl, node, offset), next: node.nodeType === 3 ? !offset : !node.matches(PLACE) && !count(node, node, offset) });
+    /** Lo stesso punto nel foglio com'è adesso. */
+    const point = ({ n, next }) => {
+      const root = editor.editorEl, walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      while (walk.nextNode()) {
+        const x = walk.currentNode, text = x.nodeType === 3, size = text ? x.length : +x.matches(PLACE);
+        if (size && (next ? n < size : n <= size)) return text ? [x, n] : x.matches(BOX) ? [x, 0] : [x.parentNode, [...x.parentNode.childNodes].indexOf(x) + n];
+        n -= size;
+      }
+      return [root, root.childNodes.length];
+    };
+    const look = () => {
+      const root = editor && editor.editorEl, g = getSelection();
+      const r = g.rangeCount ? g.getRangeAt(0) : null; // non anchorOffset: in WebKit, appena riscritto il foglio, può indicare un punto che non c'è
+      if (root && r && root.contains(r.startContainer) && root.contains(r.endContainer)) seen = [measure(r.startContainer, r.startOffset), measure(r.endContainer, r.endOffset)];
+      return seen;
+    };
+    document.addEventListener('selectionchange', look);
+    document.addEventListener('beforeinput', look, true); // il cursore può essersi appena spostato: selectionchange arriva dopo
+    wrap(DocumentStore.prototype, 'DocumentStore', 'pushHistory', orig => function () {
+      const at = this.historyIndex, was = this.history[at], before = seen;
+      const r = orig.apply(this, arguments);
+      if (this.history[this.historyIndex] === was) return r; // lo stesso testo non è un passo
+      steps.length = at + 1; // ciò che si poteva ripetere non c'è più
+      steps.push({ before, after: look() });
+      if (steps.length > this.history.length) steps.shift(); // la cronologia è piena: il core ha tolto il primo testo
+      return r;
+    });
+    for (const [name, side] of [['undo', 'before'], ['redo', 'after']]) {
+      wrap(UI.prototype, 'UI', name, orig => function () {
+        const from = docs.historyIndex, r = orig.apply(this, arguments), to = docs.historyIndex;
+        const spot = from !== to && steps[Math.max(from, to)] && steps[Math.max(from, to)][side];
+        if (!spot) return r;
+        const active = document.activeElement, [a, b] = spot.map(point);
+        getSelection().setBaseAndExtent(...a, ...b);
+        if (document.activeElement !== active) active.focus({ preventScroll: true }); // la selezione si porta dietro il fuoco: chi ha premuto un pulsante resta lì
+        // Se la modifica è fuori vista ci si arriva: altrimenti non si vedrebbe né che cosa è cambiato né dov'è il cursore.
+        const caret = document.createRange(), scroll = $('#paperScroll'), box = scroll.getBoundingClientRect();
+        caret.setStart(...b);
+        const line = caret.getClientRects()[0] || (b[0].nodeType === 1 ? b[0] : b[0].parentNode).getBoundingClientRect();
+        if (line.bottom < box.top || line.top > box.bottom) scroll.scrollTop += (line.top + line.bottom - box.top - box.bottom) / 2;
+        editor.updatePosition();
+        return r;
+      });
+    }
+  }
 
   // 2.4 Interfaccia: messaggi, temi, caratteri, suoni, elenchi dei documenti.
   if (has('UI')) {

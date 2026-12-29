@@ -146,6 +146,7 @@ test('Partitura di prima mentre arriva il progetto: né mouse né tastiera la ca
 
   await leave(page, PORTO);
   await expect(brani(page)).toHaveCount(3); // si vedono ancora, e basta
+  await expect(editor(page)).toBeFocused(); // il cursore passa al testo nuovo poco dopo: Invio e Spazio, qui sotto, vi finirebbero dentro
   const kept = await memory(page), trash = page.locator('.hs-cue .hs-danger').first();
   await trash.click();
   expect(await memory(page)).toBe(kept);

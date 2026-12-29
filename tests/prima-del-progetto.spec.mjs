@@ -201,6 +201,24 @@ test('scrivere e ricaricare la pagina prima che il progetto arrivi: il brano si 
   sameExcept(await intervals(page), before, [['come tante altre', ' in paese nostro']]);
 });
 
+test('riaperta la pagina, tutto il testo cancellato prima che arrivi il progetto torna con Ctrl+Z, e brani e indicazioni con lui', async ({ page }) => {
+  await start(page);
+  const before = await intervals(page);
+  for (const wait of [false, true]) { // si annulla ancora senza il progetto, oppure appena c'è
+    await reloadHeld(page, 'project');
+    await clickAfter(page, 'come tante altre');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Delete');
+    await expect(editor(page)).toHaveText('');
+    if (wait) { await release(page, 'project'); await projectLoaded(page); }
+    await page.keyboard.press('Control+z');
+    expect(await arrived(page)).toBe(wait);
+    if (!wait) await release(page, 'project');
+    expect(await intervals(page)).toEqual(before);
+    await saved(page);
+  }
+});
+
 test('aprire un esempio e scriverci subito: i brani seguono il testo', async ({ page }) => {
   await start(page);
   const before = await intervals(page);
@@ -274,6 +292,7 @@ test('documento del formato 2 (marcatori nel testo): chi scrive prima che arrivi
   await hold(page, 'project');
   await page.goto('./');
   await waiting(page);
+  const opened = await editor(page).innerHTML();
   await clickAfter(page, 'le reti');
   await page.keyboard.type(' bagnate');
   await clickAfter(page, 'Il mercato apre');
@@ -283,6 +302,10 @@ test('documento del formato 2 (marcatori nel testo): chi scrive prima che arrivi
   expect(brani(now)).toEqual(['Alba sul porto: le reti bagnate asciugano al sole.\nI gabbiani aspettano.', 'Il mercato apre molto presto.']);
   expect(now.orphans).toEqual([]);
   expect(await page.evaluate(() => { const p = window.HSW.studioApi.state.project; return [p.format, p.mix.gap, p.cues.map(c => c.brano)]; })).toEqual([4, 0.6, ['bmercato01']]);
+  // Annullando tutto si torna al testo dell'apertura, con i marcatori di allora: la conversione non lo cambia.
+  for (let i = 0; i < ' bagnate molto'.length; i++) await page.keyboard.press('Control+z');
+  expect(await editor(page).innerHTML()).toBe(opened);
+  expect(brani(await intervals(page))).toEqual(['Alba sul porto: le reti asciugano al sole.\nI gabbiani aspettano.', 'Il mercato apre presto.']);
 });
 
 test('scrivere mentre un file .vove si apre, e intanto tornare al documento di prima, che non deve aspettare', async ({ page }) => {

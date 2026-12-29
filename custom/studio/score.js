@@ -266,8 +266,11 @@ export function undoOp() {
   op.textUndone = false;
   if (op.textKeys && editorKey() === op.key && core.ui && core.ui.undo) {
     core.ui.undo();
-    if (editorKey() === op.textKeys.before) op.textUndone = true;
-    else if (core.ui.redo) core.ui.redo(); // cronologia del documento inattesa: il testo resta com'era
+    if (editorKey() === op.textKeys.before) {
+      op.textUndone = true;
+      const sel = getSelection(); // in WebKit tornano scelti gli spazi tolti dalla divisione: la prima lettera scritta li cancellerebbe
+      if (!sel.isCollapsed) sel.collapseToStart();
+    } else if (core.ui.redo) core.ui.redo(); // cronologia del documento inattesa: il testo resta com'era
   }
   if (op.textKeys && !op.textUndone) core.notify('info', uiText('Il nuovo paragrafo resta nel testo: è stato modificato dopo la divisione.'));
   const g = S.ghosts[op.id];
