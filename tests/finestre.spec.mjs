@@ -4,6 +4,7 @@
 // ripartiva dall'inizio della pagina. (La finestra dell'audio: copie-complete.)
 // Con qualcosa aperto davanti al Montaggio, i tasti agivano su ciò che sta dietro: bastava un clic su un punto vuoto della finestra,
 // e Canc toglieva dalla composizione il suono scelto, senza dirlo; con un menu o le Impostazioni, anche senza quel clic.
+// E con le Impostazioni aperte, Esc chiudeva prima loro, che stanno dietro, invece della finestra davanti.
 import { test, expect } from '@playwright/test';
 import { openApp, openSettings, editor } from './helpers.mjs';
 import { demoWithVoices, view, exportMenu, openBrano } from './studio-helpers.mjs';
@@ -402,4 +403,53 @@ test('Esc chiude la Guida, le Impostazioni o «I tuoi dati» e non riporta anche
     await page.keyboard.press('Escape');
     await expect.poll(at).toBe('scrittura');
   }
+});
+
+/** Ciò che si può aprire con le Impostazioni aperte: da un loro comando, o da ciò che resta visibile accanto. */
+const OVER_SETTINGS = [
+  ['#resetSettingsBtn', '#confirmModal'],
+  ['#clearAllBtn', '#confirmModal'],
+  ['#importBtn', '#confirmModal'], // la domanda compare da sola, letto il file
+  ['#helpBtn', '#helpModal'],
+  ['.doc-item [data-hsw-upstream-title="Delete"]', '#confirmModal'],
+  ['.hsw-side-note button', '#hswPrivacyModal']
+];
+
+test('con le Impostazioni aperte, Esc chiude prima la finestra che sta davanti, e il fuoco torna al comando che l’ha aperta; poi le Impostazioni', async ({ page }) => {
+  page.on('filechooser', chooser => chooser.setFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from('{"docs":[]}') }));
+  await openApp(page);
+  await page.locator('#hswBrand').click(); // l'elenco dei documenti
+  for (const [button, sel] of OVER_SETTINGS) for (const out of [false, true]) {
+    const opener = page.locator(button).first(), panel = await put(page, SETTINGS), box = await put(page, [() => opener.press('Enter'), sel]);
+    if (out) await box.locator('h3').first().click();
+    await page.keyboard.press('Escape');
+    await expect(box, button).toHaveCount(0);
+    await expect(panel, button).toHaveCount(1);
+    await expect(opener).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+  }
+
+  // Una finestra sull'altra: dalla Guida, con Tab, si arriva ancora ai comandi delle Impostazioni.
+  const boxes = [await put(page, SETTINGS)];
+  for (const [button, sel] of [OVER_SETTINGS[3], OVER_SETTINGS[0]]) boxes.unshift(await put(page, [() => page.locator(button).press('Enter'), sel]));
+  while (boxes.length) {
+    for (const box of boxes) await expect(box).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(boxes.shift()).toHaveCount(0);
+  }
+});
+
+test('Esc chiude una cosa per volta anche se Studio non c’è: «I tuoi dati», e non le Impostazioni che stanno accanto', async ({ page }) => {
+  await page.route('**/studio/studio.js*', route => route.abort());
+  await page.goto('./');
+  await expect(page.locator('.app-container.visible')).toBeVisible();
+  await page.locator('#hswBrand').click();
+  const panel = await put(page, SETTINGS), box = await put(page, [() => page.locator('.hsw-side-note button').click(), '#hswPrivacyModal']);
+  await box.locator('h3').first().click();
+  await page.keyboard.press('Escape');
+  await expect(box).toHaveCount(0);
+  await expect(panel).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
 });

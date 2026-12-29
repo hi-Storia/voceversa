@@ -440,6 +440,14 @@
     if (typeof P.updateDocTabs !== 'function') P.updateDocTabs = function () { return this.renderDocTabs(); };
     if (typeof P.updateDocList !== 'function') P.updateDocList = function () { return this.renderDocList(); };
 
+    // Esc chiude una cosa per volta, e il core comincia dalle Impostazioni. Ma una finestra sta sempre davanti, anche quando l'ha aperta un
+    // loro comando: si chiude prima lei, come con ✕, e il fuoco torna a quel comando.
+    wrap(P, 'UI', 'handleShortcuts', orig => function (e) {
+      const front = e.key === 'Escape' && $$('.modal.open').pop();
+      if (!front) return orig.call(this, e);
+      front.querySelector('.modal-header button').click();
+    });
+
     // Cambio di documento: un modulo aggiuntivo (Studio) può chiedere prima
     // una decisione all'utente (es. una modifica non salvata). Se la chiede,
     // il cambio avviene solo dopo, chiamando di nuovo l'operazione.
@@ -1703,7 +1711,6 @@
     m.querySelector('#hswSaveCopyBtn').addEventListener('click', () => { const b = $('#exportHtmlBtn'); b && b.click(); });
     m.querySelector('#hswBackupBtn').addEventListener('click', () => { const b = $('#exportAllBtn'); b && b.click(); });
     m.querySelector('#hswClearBtn').addEventListener('click', () => { closePrivacy(); const b = $('#clearAllBtn'); b && b.click(); });
-    m.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closePrivacy(); } });
   }
   function storageSummary() {
     let bytes = 0;
@@ -1732,8 +1739,6 @@
     privacyOpener = null;
   }
   HSW.openPrivacy = openPrivacy;
-  // Esc chiude la finestra anche se il fuoco non è lì (un clic su un punto vuoto).
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#hswPrivacyModal.open')) { e.stopPropagation(); closePrivacy(); } });
 
   // 5.4 Aggiornamenti dell'applicazione ------------------------------------
   function watchUpdates() {
