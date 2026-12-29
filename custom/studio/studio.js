@@ -945,7 +945,7 @@ async function init() {
   }, true);
   document.addEventListener('keydown', e => {
     if (e.defaultPrevented) return;
-    if (e.altKey && !e.ctrlKey && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); setView(['scrittura', 'registrazione', 'montaggio'][+e.key - 1]); }
+    if (e.altKey && !e.ctrlKey && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); if (!inFront()) setView(['scrittura', 'registrazione', 'montaggio'][+e.key - 1]); }
     if (e.key === 'Escape' && S.view !== 'scrittura' && !closing && !S.recorder && !S.montage.selected) setView('scrittura');
   });
   await Promise.all([loadCatalog(), loadUserSamples()]);
@@ -976,8 +976,8 @@ async function init() {
   HSW.studioApi = { state: S, compose, resolve, refresh, persist, activeStreams: A.activeStreams, flushSaves };
   HSW.studioReady = true;
   registerExports();
-  // Annulla e Ripeti dalla tastiera sono del foglio solo in Scrittura, con niente aperto davanti e fuori dai campi, dal diario e
-  // dalle Impostazioni. La base li darebbe al suo testo da ovunque, anche quando non si vede.
+  // I tasti che cambiano il testo (Annulla, Ripeti, grassetto, titoli…) sono del foglio solo in Scrittura, con niente aperto davanti e
+  // fuori dai campi, dal diario e dalle Impostazioni. La base li darebbe al suo testo da ovunque, anche quando non si vede.
   const ofSheet = () => {
     const a = document.activeElement;
     return S.view === 'scrittura' && !inFront() && !(a && a.closest('input, textarea, select, #hsDiary, #settingsPanel'));
@@ -991,9 +991,13 @@ async function init() {
     if (k !== 'z' && k !== 'y') return;
     if (ofSheet() && undoKey(redo)) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
-  // Altrove si fermano prima della base, che ascolta sul documento: il montaggio e il diario hanno i loro, in un campo li fa il browser.
+  // Altrove si fermano prima della base, che ascolta sul documento. Annulla e Ripeti li hanno anche il montaggio e il diario, e in un campo
+  // li fa il browser. Gli altri non sono di nessuno: la base porterebbe pure il cursore nel foglio, e ciò che si scrive dopo finirebbe lì.
   document.documentElement.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key) && !ofSheet()) e.stopPropagation();
+    const undo = /^[zy]$/i.test(e.key), text = undo || /^[biuk]$/i.test(e.key) || (e.altKey && /^[0-3]$/.test(e.key));
+    if (!(e.ctrlKey || e.metaKey) || !text || ofSheet()) return;
+    e.stopPropagation();
+    if (!undo) e.preventDefault(); // il browser ne farebbe cose sue: Ctrl+U apre il codice della pagina
   });
   // Il browser però, finito ciò che si è scritto nel campo, passerebbe ad altro: al foglio, anche nascosto, o al campo di prima.
   window.addEventListener('beforeinput', e => {
