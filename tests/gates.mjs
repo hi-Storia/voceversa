@@ -9,13 +9,13 @@ import { expect } from '@playwright/test';
  * sta aprendo, una take appena salvata), 'decode' (lettura di un file audio: una voce lunga), 'save' (salvataggio
  * del progetto, ancora in coda), 'write' (progetto scritto, ma chi l'ha salvato non lo sa ancora), 'catalog' (elenco
  * della Biblioteca: finché non arriva, Studio non è pronto), 'samples' (i suoi suoni: un file che si prepara), 'sound'
- * (un suono importato trovato in questo browser, ma chi l'ha cercato non lo sa ancora) e 'image' (una foto grande che si
- * riduce).
+ * (un suono importato trovato in questo browser, ma chi l'ha cercato non lo sa ancora), 'render' (l'audio della composizione,
+ * per misurarla), 'choice' (il ridisegno del Montaggio dopo una scelta in un elenco) e 'image' (una foto grande che si riduce).
  */
 export async function gates(page) {
   await page.addInitScript(() => {
     const on = what => sessionStorage.getItem('hs-test-' + what) === '1';
-    const gate = window.__gate = Object.fromEntries(['project', 'focus', 'audio', 'decode', 'save', 'write', 'catalog', 'samples', 'sound', 'image'].map(w => [w, { on: on(w), queue: [] }]));
+    const gate = window.__gate = Object.fromEntries(['project', 'focus', 'audio', 'decode', 'save', 'write', 'catalog', 'samples', 'sound', 'render', 'choice', 'image'].map(w => [w, { on: on(w), queue: [] }]));
     const { get } = IDBObjectStore.prototype, { transaction } = IDBDatabase.prototype;
     IDBObjectStore.prototype.get = function (key) {
       if (this.name === 'projects' && this.transaction.mode === 'readonly') this.transaction.hsReadsProject = true;
@@ -34,11 +34,12 @@ export async function gates(page) {
       });
       return t;
     };
-    const later = window.setTimeout, load = window.fetch, bitmap = window.createImageBitmap, { decodeAudioData } = BaseAudioContext.prototype;
+    const later = window.setTimeout, load = window.fetch, bitmap = window.createImageBitmap;
+    const { decodeAudioData } = BaseAudioContext.prototype, { startRendering } = OfflineAudioContext.prototype;
     // Prima di salvare, saveProject aspetta questo ritardo, previsto per i test: qui è un nome, che si riconosce fra i timer.
     Object.defineProperty(window, '__hsSaveDelay', { get: () => gate.save.on && 'save' });
     window.setTimeout = (fn, ...rest) => {
-      const g = gate.focus.on && /\beditor\.focus\(\)/.test(fn) ? gate.focus : gate.save.on && rest[0] === 'save' ? gate.save : null;
+      const g = gate.focus.on && /\beditor\.focus\(\)/.test(fn) ? gate.focus : gate.save.on && rest[0] === 'save' ? gate.save : gate.choice.on && /\bchoosing = false\b/.test(fn) ? gate.choice : null;
       return g ? g.queue.push(fn) : later(fn, ...rest);
     };
     window.fetch = async (url, ...rest) => {
@@ -49,6 +50,10 @@ export async function gates(page) {
     BaseAudioContext.prototype.decodeAudioData = async function (...args) {
       if (gate.decode.on) await new Promise(go => gate.decode.queue.push(go));
       return decodeAudioData.apply(this, args);
+    };
+    OfflineAudioContext.prototype.startRendering = async function () {
+      if (gate.render.on) await new Promise(go => gate.render.queue.push(go));
+      return startRendering.call(this);
     };
     window.createImageBitmap = async (...args) => {
       if (gate.image.on) await new Promise(go => gate.image.queue.push(go));

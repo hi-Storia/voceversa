@@ -452,7 +452,11 @@ test('un numero del Montaggio o il nome di una take scritti a metà, e il docume
   await hold(page, 'project');
   await page.keyboard.press('Control+n');
   await expect.poll(() => held(page, 'project')).toBeGreaterThan(0);
+  // Aspettando si torna nel campo con la tastiera e si scrive ancora: il Montaggio nuovo non aspetta quel numero, né lo riceve.
+  await page.locator('#hsInspStart').focus();
+  await page.keyboard.type('3');
   await arrive(page);
+  await expect(page.locator('.hs-clip')).toHaveCount(0);
   expect(await page.evaluate(() => window.HSW.studioApi.state.project.edits)).toEqual({});
   await selectDocByTitle(page, PIAZZA);
   await saved(page);

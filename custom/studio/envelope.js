@@ -426,15 +426,14 @@ const KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'Page
  * Tasti in modalità Volume nel tempo. Canc elimina il punto (mai la clip); frecce,
  * Pagina su/giù, Inizio/Fine regolano il punto: nessun tasto sposta o taglia la clip.
  */
-export function envKey(e) {
+export function envKey(e, inField) {
   const id = S.montage.envEdit;
   if (!id) return false;
   const c = clipById(id);
   if (!c) { S.montage.envEdit = null; return false; }
   if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); if (!closeAdapt(false)) exitEnv(true); return true; }
-  const inField = e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]');
   if (inField || e.ctrlKey || e.metaKey) return false;
-  if (e.target.closest && e.target.closest('#hsDock')) return false;
+  if (!e.altKey && e.target.closest && e.target.closest('#hsDock')) return false;
   if (!KEYS.includes(e.key)) return false;
   e.preventDefault(); e.stopImmediatePropagation();
   if (adaptOf(c)) { setMixStatus(uiText('Anteprima di «Adatta alla voce»: i punti si modificano dopo «Applica» o «Annulla».'), 'warn'); return true; }

@@ -14,6 +14,7 @@ import { addCue, form, save, clickBefore } from './cupolotta.mjs';
 import { openNotes, noteForm } from './appunti-doc.mjs';
 import { gates, hold, release, held, reading } from './gates.mjs';
 import { toneWav, readWav, toneLevel } from './audio-fixtures.mjs';
+import { faint } from './contrasto.mjs';
 
 test.describe.configure({ timeout: 90_000 });
 
@@ -42,10 +43,14 @@ const count = async page => {
 /** Che cosa si ritrova aprendo il file in un browser vuoto. */
 async function reopened(browser, file, { title = PIAZZA } = {}) {
   const ctx = await browser.newContext({ acceptDownloads: true }), fresh = await ctx.newPage();
+  await recordNotices(fresh);
   await openApp(fresh);
   await fresh.locator('#hswOpenFile').setInputFiles({ name: file.name, mimeType: 'application/octet-stream', buffer: file.buffer });
   await expect(fresh.locator('#hswTitle, #hsAsk').first()).toBeVisible();
-  if (/^raccolta/.test(file.name)) await ask(fresh).locator('#hsAskOk').click();
+  if (/^raccolta/.test(file.name)) {
+    await ask(fresh).locator('#hsAskOk').click();
+    await expect.poll(() => notices(fresh)).toContainEqual(expect.stringContaining('progetti aperti')); // uno alla volta: resta in vista l'ultimo
+  }
   await expect.poll(async () => (await storedDocs(fresh)).docs.some(d => d.title.startsWith(title))).toBe(true);
   await projectLoaded(fresh);
   if (!(await fresh.locator('#hswTitle').inputValue()).startsWith(title)) await selectDocByTitle(fresh, title);
@@ -553,32 +558,104 @@ test('la finestra dell’audio elenca ciò che manca adesso, non all’ultima vi
   await expect(lacking(page)).toContainText(`1 suono da reperire (non si sentiranno): «${BELL}»`);
 });
 
-test('gli avvisi della finestra dell’audio non si coprono dove la finestra scorre, e si leggono anche nel tema scuro', async ({ page }) => {
+test('gli avvisi della finestra dell’audio non si coprono dove la finestra scorre', async ({ page }) => {
   await openApp(page);
   await demoWithVoices(page);
   await view(page, 'scrittura');
   await bellToFind(page);
   for (const track of ['voce', 'effetti', 'ambienti']) await page.locator(`[data-mute=${track}]`).click();
+  await exportMenu(page, 'audio-master');
+  await expect(audio(page)).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 700 });
+  const written = await audio(page).locator('.hs-status.warn').evaluateAll(all => all.map(notice => {
+    const text = document.createRange();
+    text.selectNodeContents(notice);
+    const { top, bottom } = text.getBoundingClientRect();
+    return { top, bottom };
+  }));
+  expect(written).toHaveLength(2);
+  expect(written[1].top).toBeGreaterThanOrEqual(written[0].bottom);
+});
+
+test('la finestra dell’audio si legge anche nel tema scuro: formati, titolo, avvisi, errori', async ({ page }) => {
+  await openApp(page);
+  await demoWithVoices(page);
+  await view(page, 'scrittura');
+  await bellToFind(page);
+  await page.locator('[data-mute=ambienti]').click();
   await openSettings(page);
   await page.locator('.theme-swatch.sw-hi-storia-notte').click();
   await page.keyboard.press('Escape');
   await exportMenu(page, 'audio-master');
-  await expect(audio(page)).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 700 });
-  const written = await audio(page).locator('.hs-status.warn').evaluateAll(all => {
-    const numbers = color => color.match(/[\d.]+/g).map(Number);
-    const light = color => numbers(color).slice(0, 3).map(v => v / 255).map(v => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-    return all.map(notice => {
-      const text = document.createRange();
-      text.selectNodeContents(notice);
-      const { top, bottom } = text.getBoundingClientRect();
-      const [dark, bright] = [getComputedStyle(notice).color, getComputedStyle(notice.closest('.modal-content')).backgroundColor].map(light).sort((a, b) => a - b);
-      return { top, bottom, contrast: (bright + 0.05) / (dark + 0.05) };
-    });
-  });
-  expect(written).toHaveLength(2);
-  expect(written[1].top).toBeGreaterThanOrEqual(written[0].bottom);
-  for (const { contrast } of written) expect(contrast).toBeGreaterThan(4.5);
+  await expect(audio(page).locator('.hs-status.warn')).toHaveCount(2);
+  expect(await faint(audio(page))).toEqual([]);
+  await page.evaluate(() => { OfflineAudioContext.prototype.startRendering = () => Promise.reject(new Error('memoria esaurita (simulata)')); });
+  await page.locator('#hsExpGo').click();
+  await expect(page.locator('#hsExpStatus')).toHaveText('Esportazione non riuscita: memoria esaurita (simulata)');
+  expect(await faint(audio(page))).toEqual([]);
+});
+
+test('chiusa la finestra dell’audio, la tastiera riparte dal pulsante che l’ha aperta; con il mouse Spazio fa ancora partire l’ascolto', async ({ page }) => {
+  await gates(page);
+  await openApp(page);
+  await demoWithVoices(page);
+  await view(page, 'scrittura');
+  await bellToFind(page);
+  const button = page.locator('#hsExportAudio'), chosen = audio(page).locator('input[type=radio]:checked');
+  const tabToButton = async () => {
+    await page.locator('#hsHelpBtn').focus();
+    await page.keyboard.press('Tab');
+    await expect(button).toBeFocused();
+  };
+  await tabToButton();
+  await page.keyboard.press('Enter');
+  await expect(chosen).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+  // Anche a esportazione finita.
+  await page.keyboard.press('Enter');
+  await expect(chosen).toBeFocused();
+  await page.locator('#hsExpCredits').uncheck();
+  await page.locator('#hsExpGo').focus();
+  await download(page, () => page.keyboard.press('Enter'));
+  await expect(audio(page)).toHaveCount(0);
+  await expect(button).toBeFocused();
+  // Ma chi ne è uscito con Tab è già altrove, e ci resta.
+  await page.keyboard.press('Enter');
+  await expect(chosen).toBeFocused();
+  await page.locator('#hswDocSel').focus();
+  await page.keyboard.press('Escape');
+  await expect(audio(page)).toHaveCount(0);
+  await expect(page.locator('#hswDocSel')).toBeFocused();
+
+  // Arrivato il suono che si aspettava, il Montaggio si ridisegna: il pulsante è un altro.
+  await page.locator('.hs-missing', { hasText: BELL }).click();
+  await hold(page, 'decode');
+  await choose(page, '#hsMissImport', 'campana.wav', toneWav(330, 1));
+  await expect.poll(() => held(page, 'decode')).toBeGreaterThan(0);
+  await tabToButton();
+  await page.keyboard.press('Enter');
+  await expect(waiting(page)).toBeVisible();
+  await release(page, 'decode');
+  await expect(chosen).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+
+  // Dal menu.
+  await page.locator('#hswExportBtn').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#hswExportMenu [data-export=audio-voce]').focus();
+  await page.keyboard.press('Enter');
+  await expect(chosen).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#hswExportBtn')).toBeFocused();
+
+  await button.click();
+  await expect(chosen).toBeFocused();
+  await audio(page).getByRole('button', { name: 'Annulla' }).click();
+  await page.keyboard.press(' ');
+  await expect.poll(() => page.evaluate(() => !!window.HSW.studioApi.state.player)).toBe(true);
+  await expect(audio(page)).toHaveCount(0);
 });
 
 test('i crediti sonori aperti da Scrittura comprendono il suono scelto dopo l’ultima visita del Montaggio', async ({ page }) => {

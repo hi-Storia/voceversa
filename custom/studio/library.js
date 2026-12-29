@@ -28,7 +28,7 @@ import { uiText } from './i18n.js';
 // Riconosce solo file identici byte per byte: lo stesso suono ricodificato
 // ha un'impronta diversa e non viene riconosciuto.
 
-import { S, $, h, esc, core, sicon, icon, store, A, M, previewSample, stopPreview, fetchBytes, download, hooks, catalogEntries, allProjects } from './shared.js';
+import { S, $, h, esc, core, sicon, icon, store, A, M, previewSample, stopPreview, fetchBytes, download, hooks, catalogEntries, allProjects, keyboardAt, leaveDialog } from './shared.js';
 
 export const NATURE = { sintetico: uiText('Sintetico'), documentaria: uiText('Registrazione documentaria'), ricostruzione: uiText('Ricostruzione sonora'), propria: uiText('Suono tuo') };
 const NATURE_HINT = {
@@ -300,6 +300,7 @@ export function openLibrary({ category = null, onPick, pickLabel = uiText('Scegl
   closeLibrary();
   let cat = category || 'tutti', q = '', type = '', as = 'consigliato', detail = info, showHidden = false;
   const dlg = h('div', { class: 'modal open hs-library', id: 'hsLibrary', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'hsLibraryTitle' });
+  dlg.back = keyboardAt();
   const main = h('div', { class: 'hs-lib-main' });
   const fileInput = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.ogg,.oga,.flac,.m4a,.webm', hidden: true });
   const status = h('p', { class: 'hs-status', role: 'status', id: 'hsLibStatus' });
@@ -508,7 +509,7 @@ export function openLibrary({ category = null, onPick, pickLabel = uiText('Scegl
 export function closeLibrary() {
   stopPreview();
   const d = $('#hsLibrary');
-  if (d) d.remove();
+  if (d) leaveDialog(d);
 }
 
 export { fetchBytes, esc };

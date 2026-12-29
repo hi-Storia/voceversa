@@ -60,6 +60,46 @@ test('elenco e selettore condividono lo stesso stato: nuovo, cambio, rinomina, e
   await expect(page.locator('#hswDocMenu [aria-checked=true]')).toHaveText(new RegExp(await page.locator('#hswDocSelLabel').textContent()));
 });
 
+test('con il cursore nel titolo il primo clic nell\'elenco dei documenti non va perso, nemmeno appena scritta una lettera', async ({ page }) => {
+  await openApp(page);
+  await newDoc(page);
+  await page.locator('#hswTitle').fill('Primo compito');
+  await newDoc(page);
+  await brand(page).click();
+  const title = page.locator('#hswTitle'), item = text => page.locator('#docList .doc-item', { hasText: text });
+  const write = async text => { await title.click(); await page.keyboard.press('End'); await page.keyboard.type(text); };
+  // Con il mouse, tenuto giù più dei 250 ms dopo i quali il titolo appena scritto compare nell'elenco.
+  const press = async at => { await at.hover(); await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.up(); };
+
+  await write('Secondo compito');
+  await press(item('Primo compito'));
+  await expect(title).toHaveValue('Primo compito');
+  await title.click(); // solo il cursore nel campo
+  await press(item('Secondo compito'));
+  await expect(title).toHaveValue('Secondo compito');
+
+  await write(' bis');
+  page.once('dialog', d => d.accept('Compito di storia'));
+  await press(item('Primo compito').locator('[data-hsw-upstream-title="Rename"]'));
+  await expect(item('Compito di storia')).toBeVisible();
+  await write('!');
+  await press(item('Compito di storia').locator('[data-hsw-upstream-title="Delete"]'));
+  await page.locator('#confirmOk').click();
+  await expect(item('Compito di storia')).toHaveCount(0);
+
+  // Il titolo scritto compare nell'elenco anche premendo una voce e lasciandola altrove, o uscendo dal campo con Tab.
+  await write(' ter');
+  await item('Secondo compito').hover();
+  await page.mouse.down();
+  await page.waitForTimeout(400);
+  await page.mouse.move(700, 450);
+  await page.mouse.up();
+  await expect(item('Secondo compito bis! ter')).toHaveClass(/active/);
+  await write('.');
+  await page.keyboard.press('Tab');
+  await expect(item('Secondo compito bis! ter.')).toHaveClass(/active/);
+});
+
 test('solo scrittura: Partitura chiusa, foglio intero; aprirla e chiuderla conserva tutto', async ({ page }) => {
   await openApp(page);
   await newDoc(page);

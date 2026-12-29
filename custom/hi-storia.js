@@ -1027,7 +1027,10 @@
     }
     const ev = $('.hsw-edition-version'); if (ev) ev.textContent = CFG.editionVersion;
     const settingsPanel = $('#settingsPanel');
-    if (settingsPanel) { settingsPanel.setAttribute('aria-label', uiText('Impostazioni')); settingsPanel.setAttribute('role', 'dialog'); }
+    if (settingsPanel) {
+      settingsPanel.setAttribute('aria-label', uiText('Impostazioni')); settingsPanel.setAttribute('role', 'dialog');
+      settingsPanel.tabIndex = -1; // con un clic su un punto vuoto il fuoco resta qui, e con lui i tasti
+    }
     for (const m of $$('.modal')) {
       const h3 = m.querySelector('.modal-header h3');
       if (h3) { if (!h3.id) h3.id = m.id + 'Title'; m.setAttribute('aria-labelledby', h3.id); }
@@ -1111,13 +1114,21 @@
   // ====================================================================
 
   // 5.1 Titolo del documento ------------------------------------------
-  let titleTimer = null;
+  let titleTimer = null, titleDoc = null;
+  /** Mentre ci si scrive il campo resta com'è; se intanto cambia il documento no, o il titolo di prima passerebbe a quello nuovo. */
   function syncTitleField() {
     const input = $('#hswTitle');
     if (!input || typeof docs === 'undefined' || !docs || !docs.current) return;
-    if (document.activeElement === input) return;
-    const tt = docs.current.title;
-    input.value = !tt || tt === UNTITLED || tt === 'Untitled' ? '' : tt;
+    const same = titleDoc === docs.currentId, tt = docs.current.title, value = !tt || tt === UNTITLED || tt === 'Untitled' ? '' : tt;
+    if (same && (document.activeElement === input || input.value === value)) return;
+    titleDoc = docs.currentId;
+    input.type = 'search'; input.type = 'text'; // il campo dimentica: o Ripeti, in Chromium e WebKit, vi rimetterebbe ciò che vi si era scritto prima
+    input.value = value;
+  }
+  /** Il titolo appena scritto compare nell'elenco dei documenti; non mentre se ne preme una voce, o rifatta sotto il puntatore perderebbe il clic. */
+  function listTitle() {
+    if ($('#docList:active')) { titleTimer = setTimeout(listTitle, 250); return; }
+    ui.renderDocTabs(); ui.renderDocList();
   }
   /** Fuoco al foglio su richiesta esplicita dell'utente (non soggetto al controllo sui timer del core). */
   function focusEditorNow() {
@@ -1131,12 +1142,12 @@
       if (!docs.current) return;
       docs.rename(docs.currentId, input.value);
       clearTimeout(titleTimer);
-      titleTimer = setTimeout(() => { ui.renderDocTabs(); ui.renderDocList(); }, 250);
+      titleTimer = setTimeout(listTitle, 250);
     });
     input.addEventListener('keydown', e => {
       if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); focusEditorNow(); }
     });
-    input.addEventListener('blur', () => { ui.renderDocTabs(); ui.renderDocList(); syncTitleField(); });
+    input.addEventListener('blur', syncTitleField); // l'elenco no: si esce dal campo anche premendo una sua voce
     syncTitleField();
   }
 

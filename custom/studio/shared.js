@@ -78,6 +78,23 @@ export function h(tag, attrs = {}, ...kids) {
 }
 export const fmtTime = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`; };
 export const fmtDb = v => (v > 0 ? `${(20 * Math.log10(v)).toFixed(1)} dB` : '−∞ dB');
+/**
+ * Dove si è, se ci si muove con la tastiera: chiusa una finestra si riparte da lì. Chi usa il mouse non lo cerca; e con il fuoco sul
+ * pulsante Spazio lo premerebbe, invece di far partire l'ascolto o la registrazione.
+ */
+export function keyboardAt() {
+  const e = document.activeElement;
+  try { return e.matches(':focus-visible') ? e : null; } catch (x) { return null; } // un browser che non sa dirlo
+}
+/** Toglie una finestra. Se il fuoco era lì, o da nessuna parte, torna dov'era quando la si è aperta (dlg.back). */
+export function leaveDialog(dlg) {
+  const { back } = dlg, lost = dlg.contains(document.activeElement) || document.activeElement === document.body;
+  dlg.remove();
+  const at = back && (back.isConnected ? back : document.getElementById(back.id)); // un pannello, ridisegnandosi, rifà i suoi pulsanti
+  if (lost && at) at.focus({ preventScroll: true });
+}
+/** La finestra o il menu aperti davanti a tutto (l'ultimo, se sono più d'uno). Finché c'è, i tasti sono suoi, ovunque sia il fuoco. */
+export const inFront = () => [...document.querySelectorAll('.modal.open, dialog[open], .hsw-pop')].pop();
 export const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 export const icon = n => (HSW.icon ? HSW.icon(n) : '');
 

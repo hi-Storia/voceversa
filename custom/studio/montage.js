@@ -11,7 +11,7 @@ import { uiText } from './i18n.js';
 // Forme d'onda: picchi min/max calcolati una volta per sorgente e disegnati
 // su <canvas> (vedi docs/studio/SVILUPPO.md per il confronto con wavesurfer.js).
 
-import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, download, TRACK_LABEL, CUE_COLOR, blankGuide, ready, here, tooLate, arriving } from './shared.js';
+import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, persist, compose, loadBuffers, effectiveTrackGain, stopPlayback, hooks, download, TRACK_LABEL, CUE_COLOR, blankGuide, ready, here, tooLate, arriving, keyboardAt, inFront } from './shared.js';
 import { openLibrary, importUserSample, FUNCTION_HINT, licenseText, missingInfo, ask, recoverCheck, storeRecovered } from './library.js';
 import { openCredits } from './export.js';
 import { postPanel, activeTreatments, ensureNormalization, ensureTakeLoudness, measureBuffer, fmtLufs, fmtTp } from './post.js';
@@ -202,11 +202,165 @@ export function change(fn, { redraw = true } = {}) {
   S.montage.undo.push({ from: after, to: before });
   if (S.montage.undo.length > 200) S.montage.undo.shift();
   S.montage.redo = [];
+  applied = document.activeElement;
   persist();
-  if (redraw) { compose(); renderMix(); }
+  if (redraw) { compose(); if (holding) late = {}; else renderMix(); }
 }
-/** Un altro documento: niente da annullare, e niente etichette di un trascinamento che il cambio ha interrotto. */
-export function resetMontageHistory() { S.montage.undo = []; S.montage.redo = []; S.montage.selected = null; hideDragInfo(); hideInfo(); hideGuide(); }
+
+// ------------------------------------------------------------------ un numero appena scritto
+// Un numero vale quando si lascia il campo, cioè quando si sta già premendo un altro comando. Ridisegnare in quel momento toglieva da sotto
+// il puntatore ciò che si premeva, e il gesto andava perso; dove il gesto ridisegna per primo (una clip, la scala dei tempi), in Firefox e
+// WebKit andava perso il numero. Perciò il numero vale appena si preme altrove e il disegno aspetta la fine del gesto: il clic e il fuoco
+// passano allora ai comandi nuovi, perché quelli vecchi conoscono ancora la clip di prima.
+let holding = false; // si sta lasciando il campo: change() non ridisegna
+let late = null; // un disegno aspetta la fine del gesto; arrow: il campo di cui si è premuta la freccetta
+let released = null; // la fine di un gesto senza clic (timer)
+const NUMBER = '#hsMix input[type=number]';
+const written = () => { const f = document.activeElement; return f && f.matches(NUMBER) && f.value !== f.defaultValue ? f : null; };
+/**
+ * Per ritrovare un comando dopo il ridisegno: lo stesso id, oppure lo stesso nome e lo stesso posto fra i comandi con quel nome. Nella scheda
+ * Clip dev'essere ancora della stessa clip: se nel frattempo ne è stata scelta un'altra, ciò che si scrive o si preme cambierebbe quella.
+ */
+function twin(n) {
+  const clip = x => { const i = x.closest('#hsInspector'); return i && i.dataset.of; }, of = clip(n);
+  const mine = x => (x && clip(x) === of ? x : null);
+  if (n.id) return () => mine(document.getElementById(n.id));
+  const name = x => JSON.stringify([x.dataset, x.getAttribute('aria-label') || ((x.labels && x.labels[0]) || x).textContent]);
+  const key = name(n), same = () => [...document.querySelectorAll(`#hsMix ${n.tagName}`)].filter(x => name(x) === key);
+  const before = same(), i = before.indexOf(n);
+  return () => { const now = same(); return now.length === before.length ? mine(now[i]) : null; };
+}
+/** Il fuoco a un comando; un numero è già selezionato, pronto da riscrivere. */
+const enter = n => { n.focus({ preventScroll: true }); if (n.matches(NUMBER)) n.select(); };
+/** Il disegno che aspettava: il fuoco resta dov'era. */
+function drawLate() {
+  if (!late) return;
+  const { arrow } = late, a = arrow || document.activeElement;
+  const find = a && a.closest('#hsMix *') && twin(a);
+  draw();
+  const n = find && find();
+  if (!n) return;
+  enter(n);
+  if (!arrow) return;
+  // Il passo della freccetta si aggiunge al valore di adesso, che il campo premuto non mostrava ancora.
+  n.value = +(+n.value + (arrow.value - arrow.defaultValue)).toFixed(4);
+  n.dispatchEvent(new Event('change', { bubbles: true }));
+}
+/** Con il dito forse si vuole solo scorrere: si aspetta il tocco (mousedown), tranne dove il gesto comincia appena si appoggia. */
+function leaveNumber(e) {
+  clearTimeout(released); // un gesto nuovo: il disegno rimasto dal precedente aspetta anche questo
+  const f = written();
+  if (!f || e.button || e.target === f || !e.target.closest('#hsMix')) return;
+  if (e.pointerType && e.pointerType !== 'mouse' && !e.target.closest('.hs-clip, .hs-ruler, .hs-dock-handle, input[type=range]')) return;
+  leave(f);
+}
+/** Il numero vale; il disegno lo fa chi fa uscire dal campo. */
+function leave(f) {
+  holding = true;
+  f.blur();
+  holding = false;
+}
+/** Esc e Ctrl+rotella ridisegnano senza far uscire dal campo: il numero scritto a metà vale prima. */
+function settle() {
+  const f = written();
+  if (f) { leave(f); f.focus({ preventScroll: true }); }
+}
+for (const down of ['pointerdown', 'mousedown']) window.addEventListener(down, leaveNumber, true);
+// Al clic si ridisegna subito: ciò che si scrive o si preme un attimo dopo, anche su un computer lento, trova già i comandi nuovi.
+window.addEventListener('click', e => {
+  const t = late && e.target.closest('#hsMix button, #hsMix summary, #hsMix label, #hsMix input'), c = t && (t.control || t);
+  if (!c || c.matches('select')) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const find = c !== late.arrow && twin(c);
+  drawLate();
+  const n = find && find();
+  if (n) { if (n.matches('button, summary, [type=checkbox]')) n.click(); else enter(n); }
+}, true);
+// Senza un clic (il pulsante lasciato altrove, o premuto dove non c'è un comando), appena il gesto è finito. Un elenco a discesa aperto si
+// chiuderebbe: si aspetta la scelta, o il gesto dopo.
+for (const up of ['pointerup', 'mouseup', 'pointercancel']) window.addEventListener(up, () => {
+  if (!late) return;
+  clearTimeout(released);
+  released = setTimeout(() => { const a = document.activeElement; if (!a || !a.matches('#hsMix select')) drawLate(); });
+}, true);
+// La freccetta di un altro campo: anche lei a gesto finito. In WebKit vale già mentre la si preme, e ridisegnare lì faceva chiudere il browser.
+window.addEventListener('change', e => {
+  if (!late || holding || !e.target.matches(NUMBER)) return;
+  e.stopImmediatePropagation();
+  late.arrow = e.target;
+}, true);
+// Tab: nessun gesto da aspettare. Si ridisegna subito e si riparte dallo stesso campo, quello nuovo.
+window.addEventListener('keydown', e => {
+  const f = e.key === 'Tab' && (late ? document.activeElement : written());
+  if (!f || !f.closest('#hsMix *')) return;
+  const find = twin(f);
+  f.blur();
+  drawLate();
+  const n = find();
+  if (n) n.focus({ preventScroll: true });
+}, true);
+
+// ------------------------------------------------------------------ il comando in uso
+// Ogni ridisegno sostituisce i comandi, compreso quello che si sta usando. Perso il fuoco, i tasti erano della clip selezionata: dopo un clic
+// sul volume ← la spostava, Canc la eliminava. Il fuoco passa perciò al comando nuovo (renderMix). Un ridisegno che arriva da solo, invece,
+// aspetta (renderAround): a ogni giro di «Ripeti» interrompeva un trascinamento, o un numero scritto a metà.
+const SLIDER = '#hsMix input[type=range]', LIST = '#hsMix select';
+let held = null, letGo = null; // ciò che si tiene premuto, e la fine del gesto (timer): dopo pointerup arrivano ancora change e clic
+let pointed = null, finger = false; // l'elenco che si usa con il mouse; se si è premuto con il dito
+let applied = null; // da dove è stata fatta l'ultima modifica
+let waiting = false; // un ridisegno arrivato da solo aspetta
+let choosing = false; // un elenco sta ancora dando la sua scelta
+const listOpen = () => { try { return document.activeElement.matches('#hsMix select:open'); } catch (x) { return false; } }; // un browser che non sa dirlo
+const inHand = () => !!held || !!written() || listOpen();
+window.addEventListener('pointerdown', e => {
+  clearTimeout(letGo);
+  finger = e.pointerType !== 'mouse';
+  pointed = e.target.closest(LIST);
+  held = !e.button && !pointed && e.target.closest('#hsMix') ? e.target : null; // aperto un elenco, non si sa quando si lascia il pulsante
+}, true);
+const free = () => { if (waiting && !late && !inHand() && S.view === 'montaggio') renderMix(); };
+for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { clearTimeout(letGo); letGo = setTimeout(() => { held = null; free(); }); }, true);
+window.addEventListener('click', () => { held = null; }, true); // ciò che il clic fa partire non ha niente da aspettare
+window.addEventListener('focusout', () => { if (waiting) setTimeout(free); }, true);
+// Un elenco chiuso senza scegliere ha ancora il fuoco: lo dice il tasto che si lascia, o il mouse che torna sulla pagina.
+for (const back of ['keyup', 'pointermove']) window.addEventListener(back, () => { if (waiting && document.activeElement.matches(LIST)) setTimeout(free); }, true);
+window.addEventListener('focusin', e => { if (e.target !== pointed) pointed = null; }, true);
+window.addEventListener('change', e => {
+  const f = e.target;
+  // In WebKit un elenco tolto mentre gestisce ancora il suo tasto può far chiudere la pagina: si ridisegna a evento finito. Se intanto lo si è
+  // riaperto (un computer lento), quando lo si chiude.
+  if (f.matches(LIST)) {
+    const open = listOpen();
+    choosing = true;
+    setTimeout(() => { choosing = false; if (waiting && !held && (open || !listOpen()) && S.view === 'montaggio') renderMix(); });
+  }
+  if (!f.matches(`${NUMBER}, ${SLIDER}`)) return;
+  // Un campo svuotato non è un numero, e torna quello di prima. Valeva zero: con Canc, sul numero selezionato, si toglieva quasi tutta la clip.
+  if (!f.value) { f.value = f.defaultValue; e.stopImmediatePropagation(); return; }
+  if (f.matches(NUMBER)) f.defaultValue = f.value; // vale: non è più scritto a metà
+  if (f === held) f.focus({ preventScroll: true }); // Safari non dà il fuoco a un cursore premuto, né Firefox a un numero di cui si preme la freccetta
+}, true);
+// In Chromium la rotella cambia il numero che ha il fuoco: non quello rimasto lì dopo averlo applicato, se si vuole solo scorrere.
+window.addEventListener('wheel', e => { if (e.target === applied && applied.matches(NUMBER) && !written()) applied.blur(); }, { capture: true, passive: true });
+/**
+ * Il tasto è del campo in cui lo si preme? Cursori, numeri, caselle ed elenchi non usano Esc, Ctrl+Z e Alt+frecce, i primi due nemmeno Spazio:
+ * restano del Montaggio, e regolato un volume si ascolta e si annulla come sempre. Un numero che si sta scrivendo o un elenco aperto li usano tutti.
+ */
+function ofField(e) {
+  const f = e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]');
+  if (!f || written() || listOpen() || !f.matches(`${NUMBER}, ${SLIDER}, ${LIST}, #hsMix [type=checkbox]`)) return !!f;
+  if (e.ctrlKey || e.metaKey) return f.matches(NUMBER) && f !== applied; // un numero ancora da cambiare ha il suo Ctrl+Z
+  if (e.key === ' ') return f !== pointed && !f.matches(`${NUMBER}, ${SLIDER}`); // scelto dall'elenco con il mouse, si vuole ascoltare
+  return e.key !== 'Escape' && !(e.altKey && /^Arrow(Left|Right)$/.test(e.key));
+}
+
+/** Un altro documento: niente da annullare, e niente di ciò che il cambio ha interrotto. Un numero scritto aspettandolo era di una clip di prima. */
+export function resetMontageHistory() {
+  S.montage.undo = []; S.montage.redo = []; S.montage.selected = null;
+  hideDragInfo(); hideInfo(); hideGuide();
+  const f = written();
+  if (f) f.value = f.defaultValue;
+}
 
 export const editOf = id => S.project.edits[id] || {};
 export function setEdit(id, patch) {
@@ -227,7 +381,39 @@ async function ensureBuffers(tl) {
   return buffers;
 }
 
+/**
+ * Ridisegna tutto. Cursori, numeri ed elenchi restano in uso; pulsanti e caselle solo se li si usa con la tastiera: dopo un clic Spazio fa
+ * ancora ascoltare. Chi sta scrivendo un numero non ha chiesto niente: si aspetta.
+ */
 export function renderMix() {
+  if (choosing) { waiting = true; return; }
+  if (written()) { renderAround(); return; }
+  const a = document.activeElement, used = a && a.matches(`${NUMBER}, ${SLIDER}, ${LIST}`) ? a : keyboardAt();
+  const find = used && used.closest('#hsMix *') && twin(used);
+  draw();
+  const n = find && find();
+  if (!n) return;
+  if (used === pointed) pointed = n;
+  if (used === applied) applied = n;
+  if (finger && n === applied && n.matches(NUMBER)) return; // confermato il numero, la tastiera sullo schermo si chiude
+  enter(n);
+}
+/**
+ * Un ridisegno che arriva da solo: l'ascolto parte o finisce, una misura è pronta, la finestra cambia. Se si ha qualcosa in mano aspetta che
+ * si finisca, e intanto cambiano solo i comandi dell'ascolto.
+ */
+function renderAround() {
+  waiting = inHand();
+  if (!waiting) { renderMix(); return; }
+  const now = h('div', {}, toolbar(S.timeline, !!S.player && !S.player.ended), dock(S.timeline));
+  for (const q of ['.hs-transport', '#hsInspLoop', '#hsInspSolo', '#hsAdaptListen']) {
+    const o = document.querySelector('#hsMix ' + q), n = now.querySelector(q);
+    if (o && n && o.outerHTML !== n.outerHTML) o.replaceWith(n);
+  }
+  updateClock();
+}
+function draw() {
+  late = null; waiting = false;
   const el = $('#hsMix');
   if (!el || !S.project) return;
   const tl = S.timeline || compose();
@@ -350,7 +536,7 @@ export function renderMix() {
     return;
   }
   if (S.project.post.levelVoices && S.project.takes.some(t => t.lufs === undefined)) {
-    ensureTakeLoudness(S.project).then(ch => { if (ch && S.view === 'montaggio') { compose(); renderMix(); } });
+    ensureTakeLoudness(S.project).then(ch => { if (ch && S.view === 'montaggio') { compose(); renderAround(); } });
   }
 
   // In modifica del volume nel tempo la clip resta in vista (in verticale) anche quando la disposizione cambia.
@@ -427,7 +613,7 @@ function toolbar(tl, playing) {
       checksButton(tl),
       masterControl(master),
       h('button', { class: 'hs-tool' + (S.montage.popover === 'help' ? ' on' : ''), type: 'button', id: 'hsHelpBtn', title: uiText('Aiuto: come si monta, segni della timeline, scorciatoie'), 'aria-label': uiText('Aiuto del Montaggio'), 'aria-expanded': String(S.montage.popover === 'help'), 'aria-controls': 'hsHelp', html: sicon('help'), onclick: () => togglePopover('help') }),
-      h('button', { class: 'btn btn-primary btn-sm', id: 'hsExportAudio', type: 'button', 'aria-label': uiText('Esporta l\'audio'), title: uiText('Esporta la composizione: WAV master, MP3 narrazione, MP3 voce'), onclick: async () => { stopPlayback(); if (await hooks.audioReady()) openExportDialog({ change, setStatus: setMixStatus }); }, html: icon('download') + uiText('<span>Esporta l\'audio…</span>') })),
+      h('button', { class: 'btn btn-primary btn-sm', id: 'hsExportAudio', type: 'button', 'aria-label': uiText('Esporta l\'audio'), title: uiText('Esporta la composizione: WAV master, MP3 narrazione, MP3 voce'), onclick: async () => { const from = keyboardAt(); stopPlayback(); if (await hooks.audioReady()) openExportDialog({ change, setStatus: setMixStatus, from }); }, html: icon('download') + uiText('<span>Esporta l\'audio…</span>') })),
     S.montage.popover === 'help' ? helpPopover() : S.montage.popover === 'checks' && tl.warnings.length ? checksPopover(tl) : null);
 }
 // ------------------------------------------------------------------ spazio di lavoro inferiore
@@ -1295,7 +1481,7 @@ function inspector(tl) {
       h('button', { class: 'btn btn-secondary btn-sm', type: 'button', id: 'hsInspZoom', 'aria-label': uiText('Zoom sulla clip'), title: uiText('La clip occupa la larghezza della timeline («Adatta» torna alla vista intera)'), onclick: () => zoomToClip(c), html: sicon('focus') + uiText('<span>Zoom</span>') }),
       c.free ? h('button', { class: 'btn btn-danger btn-sm', type: 'button', id: 'hsInspDelete', 'aria-label': uiText('Elimina'), title: uiText('Elimina il suono aggiunto (Canc)'), onclick: () => deleteFree(c.id), html: icon('trash') + uiText('<span>Elimina</span>') }) : null,
       menuItems.length ? dropdown({ id: 'hsClipMenu', cls: 'hs-more-menu', end: true, label: uiText('Altre operazioni sulla clip'), title: uiText('Altre operazioni sulla clip'), html: sicon('more') }, ...menuItems) : null] });
-  const region = (...kids) => h('section', { class: 'hs-inspector hs-insp-' + (c.free ? 'libero' : c.kind) + (env ? ' hs-insp-envmode' : ''), id: 'hsInspector', role: 'region', 'aria-label': uiText`Clip selezionata: ${c.label}` }, ...kids);
+  const region = (...kids) => h('section', { class: 'hs-inspector hs-insp-' + (c.free ? 'libero' : c.kind) + (env ? ' hs-insp-envmode' : ''), id: 'hsInspector', 'data-of': c.id, role: 'region', 'aria-label': uiText`Clip selezionata: ${c.label}` }, ...kids);
   // Volume nel tempo: le righe della curva sostituiscono le proprietà ordinarie; l'ascolto resta nell'intestazione.
   if (env) return region(head, ...envRows(c, { dropdown, menuItem }));
 
@@ -1557,6 +1743,7 @@ function addFreeSound() {
     mode: 'add', pickLabel: uiText('Aggiungi'),
     onPick: (s, fn) => {
       const id = M.uid('u');
+      document.activeElement.blur(); // si torna a montare: dal pulsante che l'ha aperta, Spazio riaprirebbe la Biblioteca invece di far ascoltare
       change(() => { S.project.freeClips.push({ id, track: fn === 'ambiente' ? 'ambienti' : 'effetti', source: 'sample:' + s.id, start: +S.seek.toFixed(3), label: s.title, loop: false }); });
       select(id);
       setMixStatus(uiText`«${s.title}» aggiunto come ${fn === 'ambiente' ? uiText('ambiente') : uiText('effetto')} a ${fmtTime(S.seek)}.`, 'ok');
@@ -1625,6 +1812,7 @@ function zoom(f, clientX) {
   const old = S.montage.pps;
   const pps = Math.max(MIN_PPS, Math.min(MAX_PPS, old * f));
   if (pps === old) return;
+  settle();
   const anchor = sc ? (clientX != null ? Math.max(0, clientX - sc.getBoundingClientRect().left - labelsWidth()) : lanesView(sc) / 2) : 0;
   const t = sc ? (sc.scrollLeft + anchor) / old : 0;
   S.montage.pps = pps;
@@ -1673,7 +1861,7 @@ async function measureNow(kind) {
       S.montage.lastMeasure = await measureBuffer(rendered);
       setMixStatus('');
     }
-    compose(); renderMix();
+    compose(); renderAround();
   } catch (e) { setMixStatus(uiText('Misura non riuscita: ') + e.message, 'error'); }
 }
 
@@ -1689,6 +1877,7 @@ function togglePlay() { if (S.player && !S.player.ended) { stopPlayback(); S.mon
  * Preparandolo si può averlo fermato, averne chiesto un altro, aver cambiato vista o documento: allora non parte.
  */
 export async function startPlayback(from = 0, until, listen = null) {
+  const again = !!listen && listen === S.montage.listen, measured = S.project.post.normCache;
   stopPlayback();
   const mine = S.starting = {};
   let busy = null;
@@ -1717,7 +1906,9 @@ export async function startPlayback(from = 0, until, listen = null) {
     S.montage.peakHold = 0; S.montage.clipped = false;
     S.player = A.play(tl, bufs, from, gainOf, until);
     setMixStatus('');
-    renderMix();
+    // Un altro giro di «Ripeti»: si vede già tutto (la fascia sulla scala dei tempi), niente da ridisegnare.
+    if (again && $('#hsLoopBand') && S.project.post.normCache === measured) { const led = $('#hsClipLed'); if (led) led.classList.remove('on'); }
+    else renderAround();
     const tick = () => {
       if (!S.player) return;
       updateClock();
@@ -1729,7 +1920,7 @@ export async function startPlayback(from = 0, until, listen = null) {
         S.seek = until ? from : 0;
         S.player = null;
         S.montage.listen = null;
-        renderMix();
+        renderAround();
         if (S.montage.clipped) setMixStatus(uiText('Durante l\'ascolto il mix ha superato 0 dBFS: abbassa il volume generale o delle tracce più forti.'), 'warn', { keep: true });
         return;
       }
@@ -1829,25 +2020,27 @@ export function setMixStatus(msg, kind = '', opts = {}) {
 // ------------------------------------------------------------------ tastiera
 export function onMontageKey(e) {
   if (S.view !== 'montaggio' || !S.project) return false;
+  // I tasti sono di ciò che è aperto davanti, ovunque sia il fuoco: basta un clic su un punto vuoto perché non sia più lì. Le
+  // Impostazioni stanno accanto, e mentre si monta possono restare aperte: i tasti sono loro solo se il fuoco è lì.
+  if (inFront() || (e.target.closest && e.target.closest('#settingsPanel'))) return false;
   if (e.target.closest && e.target.closest('#hsDiary')) return false; // nel diario i tasti sono del diario
   const openMenu = e.key === 'Escape' && document.querySelector('details.hs-menu[open]');
+  if (e.key === 'Escape' && (openMenu || S.montage.popover || S.montage.envEdit)) settle();
   if (openMenu) {
     e.preventDefault(); e.stopImmediatePropagation();
     closeMenus();
     const b = openMenu.querySelector(':scope > summary'); if (b) b.focus({ preventScroll: true });
+    drawLate();
     return true;
   }
-  if (e.key === 'Escape' && S.montage.popover && !document.querySelector('.modal.open, dialog[open]')) {
+  if (e.key === 'Escape' && S.montage.popover) {
     e.preventDefault(); e.stopImmediatePropagation();
     const was = S.montage.popover;
     togglePopover(null);
     const b = $(was === 'checks' ? '#hsChecksBtn' : '#hsHelpBtn'); if (b) b.focus({ preventScroll: true });
     return true;
   }
-  // Nelle finestre aperte sopra il montaggio (Biblioteca, conferme, crediti) i tasti sono loro:
-  // Esc chiude la finestra invece di togliere la selezione della clip.
-  if (e.target.closest && e.target.closest('.modal.open, dialog[open]')) return false;
-  const inField = e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]');
+  const inField = ofField(e);
   const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && !inField && (k === 'z' || k === 'y')) {
     e.preventDefault(); e.stopImmediatePropagation();
@@ -1856,10 +2049,11 @@ export function onMontageKey(e) {
   }
   if (!ready()) return false; // le clip sono ancora quelle del documento di prima
   // Volume nel tempo: Esc esce dalla modalità, Canc elimina il punto (mai la clip), le frecce regolano il punto.
-  if (envKey(e)) return true;
+  if (envKey(e, inField)) return true;
   if (inField || e.ctrlKey || e.metaKey) return false;
-  // Nel pannello inferiore (schede, maniglia, pulsanti) frecce e Canc non agiscono sulla clip selezionata.
-  if (e.target.closest && e.target.closest('#hsDock') && e.key !== 'Escape' && e.key !== ' ') return false;
+  // Nel pannello inferiore (schede, maniglia, pulsanti) frecce e Canc non agiscono sulla clip selezionata. Alt+frecce sì: il browser, se no,
+  // tornerebbe alla pagina di prima.
+  if (e.target.closest && e.target.closest('#hsDock') && e.key !== 'Escape' && e.key !== ' ' && !e.altKey) return false;
   const sc = S.montage.selected && clipById(S.montage.selected);
   if (e.altKey && sc && sc.source && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
     // Alt+frecce: accorcia o allunga la fine della clip (taglio non distruttivo).
@@ -1895,6 +2089,6 @@ window.addEventListener('resize', () => {
   resizeTimer = setTimeout(() => {
     if (S.view !== 'montaggio' || !S.project || document.querySelector('.hs-drag-info')) return;
     const total = [...document.querySelectorAll(".hs-lane")].reduce((n, l) => n + Math.round((l.offsetHeight - 8 - (envRow && envRow.track === l.dataset.track ? envRow.extra + envRow.ref : 0)) / ROW_H), 0);
-    if (total && rowHeight(total) !== ROW_H) renderMix();
+    if (total && rowHeight(total) !== ROW_H) renderAround();
   }, 200);
 });

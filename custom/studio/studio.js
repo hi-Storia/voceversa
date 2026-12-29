@@ -7,7 +7,7 @@ import { uiText } from './i18n.js';
 // · montage (montaggio) · library (biblioteca) · mp3 (esportazione MP3)
 // · diary (diario di lavoro).
 
-import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, materialsArriving, savesOf, projectOf, unsaved, syncUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror } from './shared.js';
+import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, materialsArriving, savesOf, projectOf, unsaved, syncUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror, inFront } from './shared.js';
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey, closeScoreDialogs } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, askUnsaved, setAsideTab } from './notes.js';
 import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
@@ -933,10 +933,20 @@ async function init() {
   document.addEventListener('hsw:alldeleted', () => { if (S.project) store.markDeleted(S.project.docId); for (const docId of unsaved.keys()) store.markDeleted(docId); store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
   buildShell();
   initAside();
+  // Esc è di ciò che è aperto davanti, anche se il fuoco non è lì: non vi è ancora entrato, o un clic su un punto vuoto l'ha tolto.
+  let closing = false; // la base chiude le sue finestre e le Impostazioni prima che Esc arrivi all'ascoltatore qui sotto
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const front = inFront();
+    closing = !!(front || $('#settingsPanel.open'));
+    if (!front || front.contains(e.target)) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    front.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  }, true);
   document.addEventListener('keydown', e => {
     if (e.defaultPrevented) return;
     if (e.altKey && !e.ctrlKey && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); setView(['scrittura', 'registrazione', 'montaggio'][+e.key - 1]); }
-    if (e.key === 'Escape' && S.view !== 'scrittura' && !document.querySelector('.modal.open') && !S.recorder && !S.montage.selected) setView('scrittura');
+    if (e.key === 'Escape' && S.view !== 'scrittura' && !closing && !S.recorder && !S.montage.selected) setView('scrittura');
   });
   await Promise.all([loadCatalog(), loadUserSamples()]);
   started = true;
@@ -966,6 +976,12 @@ async function init() {
   HSW.studioApi = { state: S, compose, resolve, refresh, persist, activeStreams: A.activeStreams, flushSaves };
   HSW.studioReady = true;
   registerExports();
+  // Annulla e Ripeti dalla tastiera sono del foglio solo in Scrittura, con niente aperto davanti e fuori dai campi, dal diario e
+  // dalle Impostazioni. La base li darebbe al suo testo da ovunque, anche quando non si vede.
+  const ofSheet = () => {
+    const a = document.activeElement;
+    return S.view === 'scrittura' && !inFront() && !(a && a.closest('input, textarea, select, #hsDiary, #settingsPanel'));
+  };
   // Ctrl+Z / Ctrl+Y (e i pulsanti annulla/ripeti) annullano prima le
   // operazioni del pannello fatte su questo stesso testo, poi il testo.
   document.addEventListener('keydown', e => {
@@ -973,10 +989,16 @@ async function init() {
     const k = e.key.toLowerCase();
     const redo = k === 'y' || (k === 'z' && e.shiftKey);
     if (k !== 'z' && k !== 'y') return;
-    const a = document.activeElement;
-    if (a && a !== document.body && !(core.editorEl && (a === core.editorEl || core.editorEl.contains(a))) && a.matches('input, textarea, select, [contenteditable]')) return;
-    if (a && a.closest && a.closest('#hsDiary')) return; // nel diario Annulla è del diario
-    if (undoKey(redo)) { e.preventDefault(); e.stopImmediatePropagation(); }
+    if (ofSheet() && undoKey(redo)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  // Altrove si fermano prima della base, che ascolta sul documento: il montaggio e il diario hanno i loro, in un campo li fa il browser.
+  document.documentElement.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key) && !ofSheet()) e.stopPropagation();
+  });
+  // Il browser però, finito ciò che si è scritto nel campo, passerebbe ad altro: al foglio, anche nascosto, o al campo di prima.
+  window.addEventListener('beforeinput', e => {
+    if (!/^history/.test(e.inputType) || (core.editorEl.contains(e.target) ? ofSheet() : e.target === document.activeElement)) return;
+    e.preventDefault(); e.stopPropagation();
   }, true);
   for (const [id, redo] of [['undoBtn', false], ['redoBtn', true]]) {
     const b = document.getElementById(id);

@@ -10,7 +10,7 @@ import { uiText } from './i18n.js';
 // I crediti accompagnano il file audio (metadati e file .txt), non solo il
 // progetto: necessari per le licenze CC BY e CC BY-SA.
 
-import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, compose, loadBuffers, download, allSamples, sampleById, HSW, ready, unread } from './shared.js';
+import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, compose, loadBuffers, download, allSamples, sampleById, HSW, ready, unread, keyboardAt, leaveDialog } from './shared.js';
 import { measure } from './loudness.js';
 import { NATURE, licenseText, missingInfo, PROVENANCE, openLibrary } from './library.js';
 import { ensureNormalization, measureBuffer, fmtLufs, fmtTp } from './post.js';
@@ -98,11 +98,12 @@ export function openCredits() {
         } }, uiText('Copia il testo')),
         h('button', { class: 'btn btn-secondary', type: 'button', id: 'hsCreditsDownload', onclick: () => download(new Blob([cr.text], { type: 'text/plain;charset=utf-8' }), uiText`${core.slugify(doc.title)}-crediti.txt`), html: icon('download') + uiText('<span>Scarica come testo</span>') }),
         h('button', { class: 'btn btn-primary', type: 'button', onclick: closeCredits }, uiText('Chiudi')))));
+  dlg.back = keyboardAt();
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeCredits(); } });
   document.getElementById('app').append(dlg);
   setTimeout(() => { const b = $('#hsCreditsCopy'); if (b) b.focus(); }, 30);
 }
-export function closeCredits() { const d = $('#hsCredits'); if (d) d.remove(); }
+export function closeCredits() { const d = $('#hsCredits'); if (d) leaveDialog(d); }
 
 // ---------------------------------------------------------------- metadati
 function id3Frame(id, data) {
@@ -224,7 +225,8 @@ function recordingNotice() {
  * di prima: il file ne avrebbe l'audio, con il titolo di quello che si vede. Se non si legge, non ce ne sono.
  */
 export const notReady = () => (ready() ? '' : unread() ? uiText('Il browser non riesce a leggere il progetto di questo documento') : uiText('Il progetto di questo documento sta arrivando: riprova fra un momento'));
-export function openExportDialog({ change, setStatus, profile: initial = null }) {
+/** from: dov'era la tastiera quando si è chiesta la finestra, se la si è dovuta aspettare. */
+export function openExportDialog({ change, setStatus, profile: initial = null, from = null }) {
   if (!ready()) { core.notify('info', notReady()); return; }
   closeExportDialog();
   const doc = core.docs.current;
@@ -276,11 +278,9 @@ export function openExportDialog({ change, setStatus, profile: initial = null })
     } finally { go.disabled = false; }
   };
   go.addEventListener('click', () => run());
+  dlg.back = keyboardAt() || from;
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeExportDialog(); } });
   document.getElementById('app').append(dlg);
-  // Esc chiude anche se il fuoco non è ancora entrato nella finestra (aperta da un menu).
-  document.addEventListener('keydown', escClose, true);
   setTimeout(() => { const r = dlg.querySelector('input[type=radio]:checked'); if (r) r.focus(); }, 30);
 }
-function escClose(e) { if (e.key === 'Escape' && $('#hsExport')) { e.preventDefault(); e.stopPropagation(); closeExportDialog(); } }
-export function closeExportDialog() { const d = $('#hsExport'); if (d) d.remove(); document.removeEventListener('keydown', escClose, true); }
+export function closeExportDialog() { const d = $('#hsExport'); if (d) leaveDialog(d); }

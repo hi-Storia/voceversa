@@ -4,6 +4,8 @@
 import { test, expect } from '@playwright/test';
 import { openApp, track } from './helpers.mjs';
 import { demoWithVoices, view, timeline } from './studio-helpers.mjs';
+import { gates, hold, held, release } from './gates.mjs';
+import { toneWav } from './audio-fixtures.mjs';
 
 const pps = page => page.evaluate(() => window.HSW.studioApi.state.montage.pps);
 
@@ -522,5 +524,617 @@ test.describe('Montaggio: spazio di lavoro', () => {
     await page.locator(`.hs-missing[data-missing="${ids.reperire}"] .hs-missing-chip`).click();
     await expect(page.locator(`.hs-missing[data-missing="${ids.reperire}"]`)).toBeInViewport();
     await expect(page.locator('#hsMissLibrary')).toBeInViewport();
+  });
+});
+
+/** Scrive nel campo, senza uscirne. */
+const write = async (page, field, value) => { await page.locator(field).click(); await page.keyboard.press('Control+a'); await page.keyboard.type(String(value)); };
+/** Un solo gesto. at: dove si preme (px da sinistra, da destra se negativo; se manca, al centro); by, down: di quanto si trascina; halfway: che cosa succede a metà. */
+const press = async (page, target, { at, y = 0.5, by = 0, down = 0, halfway } = {}) => {
+  const r = await page.locator(target).first().boundingBox(), px = r.x + (at == null ? r.width / 2 : at < 0 ? r.width + at : at), py = r.y + r.height * y;
+  await page.mouse.move(px, py);
+  await page.mouse.down();
+  await page.waitForTimeout(60);
+  if (by || down) await page.mouse.move(px + by / 2, py + down / 2, { steps: 3 });
+  if (halfway) await halfway();
+  if (by || down) await page.mouse.move(px + by, py + down, { steps: 3 });
+  await page.mouse.up();
+};
+const clipOf = async (page, id) => (await timeline(page)).clips.find(c => c.id === id);
+const at = id => `.hs-clip[data-clip="${id}"]`;
+
+// Un numero vale quando si lascia il campo, cioè quando si sta già premendo un altro comando: quel primo gesto deve avere effetto, sul
+// valore nuovo, e il numero non deve perdersi. Gesti veri: il mouse giù, un momento, su.
+test.describe('Montaggio: appena scritto un numero', () => {
+  test('il primo clic su un altro comando vale, e il comando conosce il valore nuovo', async ({ page }) => {
+    const t = track(page);
+    await openApp(page);
+    const { voceB, reperire } = await cupola(page), start = async () => (await clipOf(page, voceB)).start, zoom = await pps(page);
+    await clip(page, voceB).click();
+    await write(page, '#hsInspStart', 8);
+    await press(page, '#hsZoomIn');
+    expect(await pps(page)).toBeGreaterThan(zoom);
+    expect(await start()).toBeCloseTo(8, 2);
+    await write(page, '#hsInspStart', 8.5);
+    await press(page, '[data-mute=effetti]');
+    await expect(page.locator('[data-mute=effetti]')).toHaveAttribute('aria-pressed', 'true');
+    await write(page, '#hsInspStart', 9);
+    await press(page, 'label:has(#hsInspMute) span');
+    await expect(page.locator('#hsInspMute')).toBeChecked();
+    await write(page, '#hsInspStart', 9.5);
+    await press(page, '#hsClipMenu > summary');
+    await expect(page.locator('#hsInspDetach')).toBeVisible();
+    await page.keyboard.press('Escape');
+    // «Ascolta da qui» parte dal nuovo inizio, non da quello di prima.
+    await write(page, '#hsInspStart', 10);
+    await press(page, '#hsInspPlay');
+    await expect(page.locator('#hsPlayBtn')).toContainText('Ferma');
+    expect(await page.evaluate(() => window.HSW.studioApi.state.player.position())).toBeGreaterThanOrEqual(9.99);
+    await page.locator('#hsPlayBtn').click();
+    // «Annulla» toglie proprio il numero appena scritto.
+    await write(page, '#hsInspStart', 12);
+    await press(page, '#hsUndoMix');
+    expect(await start()).toBeCloseTo(10, 2);
+    // Il pulsante del mouse lasciato altrove non preme nulla, ma il numero vale e si vede.
+    await write(page, '#hsInspStart', 11);
+    await press(page, '#hsTabComp', { down: -60 });
+    await expect(page.locator('#hsTabClip')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#hsInspStart')).toHaveValue('11.00');
+    await write(page, '#hsInspStart', 11.5);
+    await press(page, `.hs-missing[data-missing="${reperire}"]`);
+    await expect(page.locator('#hsMissLibrary')).toBeVisible();
+    expect(await start()).toBeCloseTo(11.5, 2);
+    expect(t.errors).toEqual([]);
+  });
+
+  test('si passa subito a un altro campo: con un clic, dall\'etichetta, con le freccette, con Tab, con un cursore', async ({ page }) => {
+    // Su un computer occupato i timer brevi scattano tardi, anche dentro il gesto dopo: non devono interromperlo.
+    await page.addInitScript(() => { const later = window.setTimeout; window.setTimeout = (f, ms = 0, ...a) => later(f, ms < 5 ? 110 : ms, ...a); });
+    const t = track(page);
+    await openApp(page);
+    const { voceB } = await cupola(page), now = () => clipOf(page, voceB);
+    await clip(page, voceB).click();
+    const { duration } = await now();
+    await write(page, '#hsInspStart', 8);
+    await press(page, '#hsInspDur', { at: 14 });
+    await expect(page.locator('#hsInspDur')).toBeFocused();
+    await page.keyboard.type('3'); // il valore è già selezionato: si riscrive
+    // La freccetta parte dal valore di adesso: accorciata la clip, il taglio finale non è più 0. E vale anche se si preme subito altro.
+    await press(page, '#hsInspTrimOut', { at: -14, y: 0.28 });
+    await press(page, '[data-mute=effetti]');
+    await expect(page.locator('[data-mute=effetti]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#hsInspTrimOut')).toHaveValue((duration - 3 + 0.01).toFixed(2));
+    expect((await now()).start).toBeCloseTo(8, 2);
+    expect((await now()).duration).toBeCloseTo(2.99, 2);
+    await write(page, '#hsInspTrimIn', 0.5);
+    await press(page, 'label:has(#hsInspStart) > span');
+    await expect(page.locator('#hsInspStart')).toBeFocused();
+    await expect(page.locator('#hsInspTrimIn')).toHaveValue('0.50');
+    await page.keyboard.type('9');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#hsInspDur')).toBeFocused();
+    expect((await now()).start).toBeCloseTo(9, 2);
+    await page.keyboard.type('2');
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('#hsInspStart')).toBeFocused();
+    expect((await now()).duration).toBeCloseTo(2, 2);
+    // Il volume in dB non ha un'etichetta attorno. Si scrive subito, senza guardare se il campo è pronto.
+    await page.keyboard.type('9.2');
+    await press(page, '#hsInspGainDb', { at: 14 });
+    await page.keyboard.type('-12');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#hsInspGainDb')).toHaveValue('-12.0');
+    expect((await now()).start).toBeCloseTo(9.2, 2);
+    expect((await now()).gain).toBeCloseTo(0.251, 2);
+    await write(page, '#hsInspStart', 9.5);
+    await press(page, '#hsInspGain', { at: 20 });
+    expect((await now()).start).toBeCloseTo(9.5, 2);
+    expect((await now()).gain).toBeLessThan(0.2);
+    // Prima un punto vuoto, e subito dopo un comando.
+    const zoom = await pps(page);
+    await write(page, '#hsInspStart', 9.8);
+    await press(page, '#hsInspector h3', { at: 4 });
+    await press(page, '#hsZoomIn');
+    expect(await pps(page)).toBeGreaterThan(zoom);
+    expect((await now()).start).toBeCloseTo(9.8, 2);
+    expect(t.errors).toEqual([]);
+  });
+
+  test('trascinare una clip, spostare la testina, allargare il pannello: il gesto continua e il numero vale', async ({ page }) => {
+    const t = track(page);
+    await openApp(page);
+    const { voceB, campana } = await cupola(page), start = async id => (await clipOf(page, id)).start, state = () => page.evaluate(() => { const { seek, montage } = window.HSW.studioApi.state; return { seek, dockH: montage.dockH, pps: montage.pps }; });
+    await clip(page, voceB).click();
+    const from = await start(campana);
+    await write(page, '#hsInspStart', 9);
+    await press(page, at(campana), { at: 10, by: 90 });
+    await expect(clip(page, campana)).toHaveClass(/selected/);
+    expect(await start(campana)).toBeGreaterThan(from + 0.5);
+    expect(await start(voceB)).toBeCloseTo(9, 2);
+    // La stessa clip: parte da dove l'ha messa il numero.
+    await clip(page, voceB).click();
+    await write(page, '#hsInspStart', 14);
+    await press(page, at(voceB), { at: 12, by: 60 });
+    expect(await start(voceB)).toBeCloseTo(14 + 60 / (await state()).pps, 0);
+    await write(page, '#hsInspStart', 15);
+    await press(page, '#hsRuler', { at: 250 });
+    expect((await state()).seek).toBeCloseTo(250 / (await state()).pps, 1);
+    expect(await start(voceB)).toBeCloseTo(15, 2);
+    await write(page, '#hsInspStart', 16);
+    await press(page, '#hsDockResize', { down: -70 });
+    expect((await state()).dockH).toBeGreaterThan(0);
+    expect(await start(voceB)).toBeCloseTo(16, 2);
+    expect(t.errors).toEqual([]);
+  });
+
+  test('anche dagli altri campi: composizione, trattamenti, punto della curva', async ({ page }) => {
+    const t = track(page);
+    await openApp(page);
+    const { voceB } = await cupola(page), project = async () => (await studioState(page)).project;
+    await openPanel(page, 'hsCompPanel');
+    await write(page, '#hsCompGap', 2);
+    await press(page, '#hsCompLeadIn', { at: 14 });
+    await expect(page.locator('#hsCompLeadIn')).toBeFocused();
+    await page.keyboard.type('1.5');
+    await press(page, '#hsTabMix');
+    await expect(page.locator('#hsPost')).toBeVisible();
+    expect((await project()).mix).toMatchObject({ gap: 2, leadIn: 1.5 });
+    // I parametri avanzati stanno in un menu: da un campo all'altro resta aperto, premendo fuori si chiude.
+    const field = name => `#hsPostAdv label:has-text("${name}") input`;
+    await page.locator('#hsPostAdv > summary').click();
+    await write(page, field('Passa-alto'), 100);
+    await press(page, field('Volume finale'), { at: 14 });
+    await expect(page.locator(field('Volume finale'))).toBeFocused();
+    await page.keyboard.type('-20');
+    await press(page, '#hsPostHp');
+    await expect(page.locator('#hsPostHp')).toBeChecked();
+    await expect(page.locator(field('Volume finale'))).toBeHidden();
+    expect((await project()).post).toMatchObject({ highpassHz: 100, target: -20, highpass: true });
+    // Un elenco a discesa si apre e si sceglie, senza che un ridisegno lo richiuda.
+    await page.locator('#hsPostAdv > summary').click();
+    await write(page, field('Passa-alto'), 120);
+    await press(page, '#hsPostComp');
+    await page.waitForTimeout(200); // aperto si apre comunque: deve esserlo ancora, passato il momento del ridisegno
+    expect(await page.locator('#hsPostComp').evaluate(n => n.matches(':open'))).toBe(true);
+    await page.locator('#hsPostComp').evaluate(n => { n.dataset.before = ''; });
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await project()).post).toMatchObject({ highpassHz: 120, compress: 1 });
+    await expect(page.locator('#hsPostComp[data-before]')).toHaveCount(0); // fatta la scelta, il ridisegno che aspettava arriva
+    // Un punto della curva: si sposta con il numero e si elimina al primo clic.
+    await page.locator('#hsTabClip').click();
+    await clip(page, voceB).dblclick({ position: { x: 30, y: 12 } });
+    await page.locator('#hsEnvForms [data-preset=entrata]').click();
+    await page.locator(`${at(voceB)} .hs-env-pt:not(.hs-env-edge)`).first().click();
+    const { points } = (await project()).edits[voceB].env;
+    await write(page, '#hsEnvVal', 40);
+    await press(page, '#hsEnvDel');
+    expect((await project()).edits[voceB].env.points).toHaveLength(points.length - 1);
+    await page.locator('#hsUndoMix').click();
+    expect((await project()).edits[voceB].env.points.map(q => q.v)).toContain(0.4);
+    expect(t.errors).toEqual([]);
+  });
+
+  test.describe(() => {
+    test.use({ hasTouch: true });
+    test('con il dito', async ({ page }) => {
+      const t = track(page);
+      await openApp(page);
+      const { voceA, voceB } = await cupola(page), zoom = await pps(page);
+      await clip(page, voceB).click();
+      await write(page, '#hsInspStart', 8);
+      // Scorrere non è toccare: il numero resta nel campo, che resta attivo.
+      const cdp = await page.context().newCDPSession(page), r = await insp(page).locator('h3').boundingBox();
+      const finger = (type, up) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: up == null ? [] : [{ x: r.x + 10, y: r.y + 10 - up }] });
+      await finger('touchStart', 0); await finger('touchMove', 30); await finger('touchMove', 60);
+      await page.waitForTimeout(120); await finger('touchMove', 60); await finger('touchEnd'); // il dito si ferma: altrimenti il tocco dopo ferma solo l'inerzia
+      await expect(page.locator('#hsInspStart')).toBeFocused();
+      await expect(page.locator('#hsInspStart')).toHaveValue('8');
+      await page.locator('#hsZoomIn').tap();
+      expect(await pps(page)).toBeGreaterThan(zoom);
+      await write(page, '#hsInspStart', 9);
+      await page.locator('#hsInspDur').tap();
+      await expect(page.locator('#hsInspDur')).toBeFocused();
+      await page.keyboard.type('3');
+      await clip(page, voceA).tap({ position: { x: 20, y: 10 } });
+      await expect(clip(page, voceA)).toHaveClass(/selected/);
+      expect(await clipOf(page, voceB)).toMatchObject({ start: 9, duration: 3 });
+      // Confermato con Invio, il numero lascia il fuoco: la tastiera sullo schermo si chiude.
+      await page.locator('#hsInspStart').tap();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.type('10');
+      await expect(page.locator('#hsInspStart')).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#hsInspStart')).not.toBeFocused();
+      expect((await clipOf(page, voceA)).start).toBeCloseTo(10, 2);
+      // Un elenco a discesa si apre anche toccandone il nome, e resta aperto.
+      await page.locator('#hsTabMix').tap();
+      await page.locator('#hsPostAdv > summary').tap();
+      await write(page, '#hsPostAdv label:has-text("Passa-alto") input', 120);
+      await page.locator('label[for=hsPostComp] strong').tap();
+      await page.waitForTimeout(200);
+      expect(await page.locator('#hsPostComp').evaluate(n => n.matches(':open'))).toBe(true);
+      await page.keyboard.press('Escape');
+      expect(t.errors).toEqual([]);
+    });
+  });
+});
+
+// Ogni modifica ridisegna il Montaggio, e «Ripeti» lo ridisegnava a ogni giro: il comando che si sta usando resta quello, con i suoi tasti.
+test.describe('Montaggio: il comando in uso', () => {
+  /** Il Montaggio con un suono aggiunto a mano (Canc lo elimina) da 2 a 3 s: anche i giri di «Ripeti» sono brevi. Ne restituisce l'id. */
+  const withSound = async page => {
+    await openApp(page);
+    await demoWithVoices(page);
+    await view(page, 'montaggio');
+    await page.locator('#hsAddSound').click();
+    await page.locator('#hsLibrary [data-sample="passi-selciato"] button', { hasText: 'Aggiungi' }).click();
+    await write(page, '#hsInspStart', 2);
+    await write(page, '#hsInspDur', 1);
+    await page.keyboard.press('Enter');
+    return (await studioState(page)).project.freeClips[0].id;
+  };
+  const value = async (page, field) => +await page.locator(field).inputValue();
+  const playing = page => page.evaluate(() => !!window.HSW.studioApi.state.player);
+  /** Spazio fa partire l'ascolto; poi lo ferma. */
+  const listens = async (page, after) => {
+    for (const on of [true, false]) {
+      await page.keyboard.press(' ');
+      await expect.poll(() => playing(page), after).toBe(on);
+    }
+  };
+  const isOpen = (page, list) => page.locator(list).evaluate(n => n.matches(':open'));
+  /** Aspetta che Studio ne abbia un altro: 'player', l'ascolto (comincia un giro); 'timeline', la composizione (una misura è finita). */
+  const another = (page, what) => page.evaluate(w => new Promise(done => {
+    const S = window.HSW.studioApi.state, was = S[w], look = () => (S[w] && S[w] !== was ? setTimeout(done) : requestAnimationFrame(look));
+    look();
+  }), what);
+
+  test('dopo un volume o un numero i tasti sono ancora suoi: la clip non si sposta e Canc non la elimina', async ({ page }) => {
+    const t = track(page), id = await withSound(page), { start, duration } = await clipOf(page, id), effects = '.hs-track-label[data-track=effetti] input[type=range]';
+    const still = async (name, more = {}) => expect(await clipOf(page, id), name).toMatchObject({ start, duration, ...more });
+    for (const [name, field, use, step] of [
+      ['volume della clip, col mouse', '#hsInspGain', () => press(page, '#hsInspGain', { at: 40 }), 0.5],
+      ['volume generale, col mouse', '#hsMasterGain', () => press(page, '#hsMasterGain', { at: 60 }), 0.01],
+      ['volume della traccia, col mouse', effects, () => press(page, effects, { at: 40 }), 0.05],
+      ['volume della clip, con la tastiera', '#hsInspGain', () => page.locator('#hsInspGain').focus(), 0.5]
+    ]) {
+      await use();
+      const from = await value(page, field);
+      for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+      expect(await value(page, field), name).toBeCloseTo(from - 3 * step, 2);
+      await page.keyboard.press('Delete');
+      await still(name);
+    }
+    // Un numero: con le frecce, e confermato con Invio.
+    const dB = await value(page, '#hsInspGainDb');
+    await page.locator('#hsInspGainDb').click();
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp');
+    expect(await value(page, '#hsInspGainDb')).toBeCloseTo(dB + 1.5, 1);
+    await write(page, '#hsInspStart', 4);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    await still('inizio', { start: 4.02 });
+    // Canc svuota il campo. Vuoto non è zero: lasciandolo torna il numero di prima.
+    await page.keyboard.press('Delete');
+    await expect(page.locator('#hsInspStart')).toHaveValue('');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#hsInspDur')).toBeFocused();
+    await expect(page.locator('#hsInspStart')).toHaveValue('4.02');
+    await page.keyboard.press('Delete');
+    await press(page, '#hsInspector h3', { at: 4 });
+    await expect(page.locator('#hsInspDur')).toHaveValue('1.00');
+    await still('campi svuotati', { start: 4.02 });
+    // Nel volume nel tempo le frecce spostavano il punto scelto.
+    await clip(page, id).dblclick({ position: { x: 30, y: 12 } });
+    await page.locator('#hsEnvForms [data-preset=entrata]').click();
+    const points = async () => (await studioState(page)).project.edits[id].env.points, curve = await points(), master = await value(page, '#hsMasterGain');
+    await press(page, '#hsMasterGain', { at: 60 });
+    await page.keyboard.press('ArrowRight');
+    expect(await value(page, '#hsMasterGain')).not.toBe(master);
+    expect(await points()).toEqual(curve);
+    // E da un pulsante del pannello Alt+frecce non accorcia la clip: qui i tasti sono della curva.
+    await page.locator('#hsInspZoom').focus();
+    await page.keyboard.press('Alt+ArrowLeft');
+    await still('volume nel tempo', { start: 4.02 });
+    expect(t.errors).toEqual([]);
+  });
+
+  test('i tasti che il comando non usa restano del Montaggio: Spazio, Annulla, Esc, Alt e frecce', async ({ page }) => {
+    const t = track(page), id = await withSound(page), selected = page.locator('.hs-clip.selected');
+    await press(page, '#hsInspGain', { at: 40 });
+    const { gain } = await clipOf(page, id);
+    expect(gain).toBeLessThan(1);
+    await listens(page, 'volume');
+    await page.keyboard.press('Control+z');
+    expect((await clipOf(page, id)).gain).toBe(1);
+    await page.keyboard.press('Control+y');
+    expect((await clipOf(page, id)).gain).toBe(gain);
+    await page.keyboard.press('Alt+ArrowLeft');
+    expect((await clipOf(page, id)).duration).toBeCloseTo(0.9, 3);
+    expect((await clipOf(page, id)).gain).toBe(gain);
+    await press(page, '#hsMasterGain', { at: 60 });
+    await page.keyboard.press('Escape');
+    await expect(selected).toHaveCount(0);
+    // Un numero confermato; finché si scrive, invece, i tasti sono del campo.
+    await clip(page, id).click();
+    for (const s of [3, 5]) {
+      await write(page, '#hsInspStart', s);
+      await page.keyboard.press('Enter');
+    }
+    await listens(page, 'numero');
+    for (const [key, s] of [['Control+z', 3], ['Control+z', 2], ['Control+y', 3]]) {
+      await page.keyboard.press(key);
+      expect((await clipOf(page, id)).start, key).toBeCloseTo(s, 2);
+    }
+    await page.keyboard.type('7');
+    await page.keyboard.press('Escape');
+    await expect(selected).toHaveCount(1);
+    await expect(page.locator('#hsInspStart')).toHaveValue('7');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Escape');
+    await expect(selected).toHaveCount(0);
+    expect((await clipOf(page, id)).start).toBeCloseTo(7, 2);
+    // La rotella, sul numero appena confermato, non lo cambia: si vuole solo scorrere.
+    await clip(page, id).click();
+    await write(page, '#hsInspStart', 2);
+    await page.keyboard.press('Enter');
+    await page.locator('#hsInspStart').hover();
+    for (let i = 0; i < 2; i++) await page.mouse.wheel(0, 100);
+    await page.waitForTimeout(150);
+    await expect(page.locator('#hsInspStart')).toHaveValue('2.00');
+    expect(t.errors).toEqual([]);
+  });
+
+  test('caselle, pulsanti ed elenchi: usati con il mouse, Spazio fa ascoltare; con la tastiera restano in uso', async ({ page }) => {
+    const t = track(page);
+    await gates(page);
+    await withSound(page);
+    const mute = page.locator('#hsInspMute'), M = page.locator('[data-mute=effetti]'), list = page.locator('#hsPostComp');
+    await press(page, 'label:has(#hsInspMute) span');
+    await listens(page, 'Silenzia');
+    await expect(mute).toBeChecked();
+    await M.click();
+    await listens(page, 'M');
+    await expect(M).toHaveAttribute('aria-pressed', 'true');
+    await M.focus();
+    await page.keyboard.press(' ');
+    await expect(M).toHaveAttribute('aria-pressed', 'false');
+    await expect(M).toBeFocused();
+    await mute.focus();
+    await page.keyboard.press(' ');
+    await expect(mute).not.toBeChecked();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#hsEnvEdit')).toBeFocused();
+    // Un elenco: scelta una voce con il mouse, le frecce passano alla successiva. Finito l'evento della scelta, l'elenco è ancora al suo posto:
+    // in WebKit toglierlo prima, alla seconda freccia, faceva chiudere la pagina.
+    await page.evaluate(() => { window.__kept = []; window.addEventListener('change', e => window.__kept.push(e.target.isConnected)); });
+    await page.locator('#hsTabMix').click();
+    await press(page, '#hsPostComp');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(list).toHaveValue('1');
+    await list.evaluate(n => { n.dataset.before = '1'; });
+    await page.keyboard.down('ArrowDown');
+    await expect(page.locator('#hsPostComp[data-before]')).toHaveCount(0); // si ridisegna da sé: il tasto è ancora premuto, il mouse è fermo
+    await page.keyboard.up('ArrowDown');
+    await expect(list).toHaveValue('2');
+    expect(await page.evaluate(() => window.__kept)).toEqual([true, true]);
+    await listens(page, 'elenco');
+    // Con la tastiera Spazio lo apre, ed Esc chiude l'elenco e basta.
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    await expect(list).toBeFocused();
+    await page.keyboard.press(' ');
+    await expect.poll(() => isOpen(page, '#hsPostComp')).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => isOpen(page, '#hsPostComp')).toBe(false);
+    await expect(page.locator('.hs-clip.selected')).toHaveCount(1);
+    expect(await playing(page)).toBe(false);
+    // Fatta un'altra scelta, lo si riapre prima del ridisegno (un computer lento): l'elenco resta aperto, e si ridisegna appena lo si chiude, con
+    // Esc o con il mouse (qui il tasto non si lascia: di una scelta nell'elenco la pagina sa solo che il mouse è tornato).
+    for (const [left, back] of [['1', () => page.keyboard.up('Escape')], ['0', () => page.mouse.move(500, 200)]]) {
+      await hold(page, 'choice');
+      await list.evaluate(n => { n.dataset.before = '1'; });
+      await page.keyboard.press('ArrowUp');
+      await expect.poll(() => held(page, 'choice')).toBe(1);
+      await page.keyboard.press(' ');
+      await expect.poll(() => isOpen(page, '#hsPostComp')).toBe(true);
+      await release(page, 'choice');
+      expect(await isOpen(page, '#hsPostComp')).toBe(true);
+      await page.keyboard.down('Escape');
+      await expect.poll(() => isOpen(page, '#hsPostComp')).toBe(false);
+      await expect(page.locator('#hsPostComp[data-before]')).toHaveCount(1);
+      await back();
+      await expect(page.locator('#hsPostComp[data-before]')).toHaveCount(0);
+      await expect(list).toBeFocused();
+      await expect(list).toHaveValue(left);
+    }
+    await page.keyboard.up('Escape');
+    // Un browser che dà la scelta con l'elenco ancora aperto (WebKit per Windows): non è stato riaperto, e si ridisegna.
+    await page.keyboard.press(' ');
+    await expect.poll(() => isOpen(page, '#hsPostComp')).toBe(true);
+    await list.evaluate(n => { n.dataset.before = '1'; n.value = '1'; n.dispatchEvent(new Event('change', { bubbles: true })); });
+    await expect(page.locator('#hsPostComp[data-before]')).toHaveCount(0);
+    await expect(list).toHaveValue('1');
+    // Fatta la scelta, si preme già altro prima del ridisegno (un computer lento): il disegno aspetta, e il pulsante non sparisce da sotto.
+    const pressed = await page.evaluateHandle(() => {
+      const list = document.querySelector('#hsPostComp'), button = document.querySelector('#hsTabClip');
+      list.value = '2';
+      list.dispatchEvent(new Event('change', { bubbles: true }));
+      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }));
+      return button;
+    });
+    await page.waitForTimeout(100);
+    expect(await pressed.evaluate(n => n.isConnected)).toBe(true);
+    await pressed.evaluate(n => n.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse' })));
+    await expect.poll(() => pressed.evaluate(n => n.isConnected)).toBe(false);
+    expect(t.errors).toEqual([]);
+  });
+
+  test('un giro di «Ripeti», o la fine dell\'ascolto, non interrompe un numero, un trascinamento o un elenco aperto', async ({ page }) => {
+    const t = track(page), id = await withSound(page), start = async () => (await clipOf(page, id)).start;
+    const lap = () => another(page, 'player');
+    /** Trascina il volume della clip: a metà succede qualcosa, e il gesto continua. */
+    const drag = async meanwhile => {
+      let half;
+      await press(page, '#hsInspGain', { at: 80, by: -50, halfway: async () => { await meanwhile(); half = await value(page, '#hsInspGain'); } });
+      const end = await value(page, '#hsInspGain');
+      expect(half).toBeLessThan(0);
+      expect(end).toBeLessThan(half);
+      expect(20 * Math.log10((await clipOf(page, id)).gain)).toBeCloseTo(end, 1);
+    };
+    await page.locator('#hsInspLoop').click();
+    await expect.poll(() => playing(page)).toBe(true);
+    await write(page, '#hsInspStart', 3);
+    await lap();
+    await page.keyboard.type('1');
+    await page.keyboard.press('Enter');
+    expect(await start()).toBeCloseTo(31, 2);
+    await page.keyboard.type('2.5');
+    await lap();
+    await page.keyboard.press('Home');
+    await page.keyboard.type('1');
+    await page.keyboard.press('Enter');
+    expect(await start()).toBeCloseTo(12.5, 2);
+    await write(page, '#hsInspStart', 4);
+    await page.keyboard.press('Enter');
+    // Un volume, poi la clip.
+    await drag(lap);
+    await press(page, at(id), { at: 12, by: 100, halfway: lap });
+    expect(await start()).toBeCloseTo(4 + 100 / (await pps(page)), 0);
+    expect(await start()).toBeGreaterThan(4.5);
+    // Un elenco e una spiegazione restano aperti.
+    await page.locator('#hsTabMix').click();
+    await press(page, '#hsPostComp');
+    await lap();
+    expect(await isOpen(page, '#hsPostComp')).toBe(true);
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#hsPostComp')).toHaveValue('1');
+    await page.locator('#hsPostHpTech > summary').click();
+    await lap();
+    await expect(page.locator('#hsPostHpTech')).toHaveAttribute('open');
+    await page.locator('#hsTabClip').click();
+    await page.locator('#hsInspLoop').click();
+    const over = () => expect.poll(() => playing(page)).toBe(false);
+    await over();
+    // «Solo clip» finisce mentre si scrive: i comandi dell'ascolto lo dicono, il numero resta.
+    const solo = async () => { await page.locator('#hsInspSolo').click(); await expect.poll(() => playing(page)).toBe(true); };
+    await solo();
+    await write(page, '#hsInspStart', 1);
+    await expect(page.locator('#hsPlayBtn')).toContainText('Ferma');
+    await over();
+    await expect(page.locator('#hsPlayBtn')).toContainText('Ascolta');
+    await expect(page.locator('#hsInspSolo')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('#hsListenFlag')).toHaveCount(0);
+    await page.keyboard.type('5');
+    await page.keyboard.press('Enter');
+    expect(await start()).toBeCloseTo(15, 2);
+    await solo();
+    await drag(over);
+    await solo();
+    await page.locator('#hsTabMix').click();
+    await press(page, '#hsPostComp');
+    await over();
+    expect(await isOpen(page, '#hsPostComp')).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => isOpen(page, '#hsPostComp')).toBe(false);
+    expect(t.errors).toEqual([]);
+  });
+
+  test('ciò che ridisegna mentre si lavora: un suono importato o una misura aspettano, Esc e Ctrl+rotella applicano il numero', async ({ page }) => {
+    const t = track(page);
+    await gates(page);
+    await openApp(page);
+    const { voceB, reperire } = await cupola(page), sound = 'c-' + reperire, field = page.locator('#hsInspStart');
+    const pick = x => clip(page, voceB).click({ position: { x, y: 12 } }); // ogni volta in un altro punto: due clic vicini sono un doppio clic
+    /** Comincia a importare il suono da reperire e torna sulla clip; il file arriva quando lo dice il test. */
+    const bring = async x => {
+      await hold(page, 'decode');
+      await page.locator(`.hs-missing[data-missing="${reperire}"]`).click();
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#hsMissImport').click()]);
+      await chooser.setFiles({ name: 'cazzuola.wav', mimeType: 'audio/wav', buffer: toneWav(330, 1) });
+      await expect.poll(() => held(page, 'decode')).toBeGreaterThan(0);
+      await pick(x);
+    };
+    const arrives = async () => { await release(page, 'decode'); await expect.poll(async () => !!await clipOf(page, sound)).toBe(true); };
+    await bring(12);
+    await write(page, '#hsInspStart', 1);
+    await arrives();
+    await page.keyboard.type('2');
+    await expect(field).toHaveValue('12');
+    await page.keyboard.press('Enter');
+    expect((await clipOf(page, voceB)).start).toBeCloseTo(12, 2);
+    // Arrivato il suono, la clip scelta è quella nuova: il volume che si regolava era dell'altra.
+    await expect(clip(page, sound)).toHaveClass(/selected/);
+    await page.locator('#hsUndoMix').click();
+    await page.locator('#hsUndoMix').click();
+    await bring(36);
+    await press(page, '#hsInspGain', { at: 40 });
+    await expect(page.locator('#hsInspGain')).toBeFocused();
+    await arrives();
+    await expect(clip(page, sound)).toHaveClass(/selected/);
+    await expect(page.locator('#hsInspGain')).not.toBeFocused();
+    // Ctrl+rotella: il numero vale, la clip si vede già lì e il campo resta in uso.
+    await pick(60);
+    const zoom = await pps(page), box = await page.locator('#hsScroller').boundingBox();
+    await write(page, '#hsInspStart', 5);
+    await page.mouse.move(box.x + 400, box.y + 60);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -100);
+    await page.keyboard.up('Control');
+    await expect.poll(() => pps(page)).toBeGreaterThan(zoom);
+    expect((await clipOf(page, voceB)).start).toBeCloseTo(5, 2);
+    expect(await clip(page, voceB).evaluate(n => parseFloat(n.style.left))).toBeCloseTo(5 * await pps(page), 0);
+    await expect(field).toBeFocused();
+    // La finestra si abbassa: le tracce la seguono quando si è finito, anche se il numero è rimasto quello.
+    const height = () => clip(page, voceB).evaluate(n => n.offsetHeight), before = await height();
+    await write(page, '#hsInspStart', 5);
+    await page.setViewportSize({ width: 1366, height: 560 });
+    await page.waitForTimeout(400); // il ridisegno arriva 0,2 s dopo l'ultimo cambio di misura
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('5');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#hsInspDur')).toBeFocused();
+    await expect.poll(height).toBeLessThan(before);
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await expect.poll(height).toBe(before);
+    // Esc nel volume nel tempo: il numero vale, e la tastiera riparte dalla clip.
+    await clip(page, voceB).dblclick({ position: { x: 30, y: 12 } });
+    await page.locator('#hsEnvForms [data-preset=entrata]').click();
+    await page.locator(`${at(voceB)} .hs-env-pt:not(.hs-env-edge)`).first().click();
+    await write(page, '#hsEnvVal', 40);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#hsEnvVal')).toHaveCount(0);
+    expect((await studioState(page)).project.edits[voceB].env.points.map(p => p.v)).toContain(0.4);
+    await expect(clip(page, voceB)).toBeFocused();
+    // Esc nei parametri avanzati: si chiudono, e la tastiera riparte dal loro pulsante.
+    await page.locator('#hsTabMix').click();
+    await page.locator('#hsPostAdv > summary').click();
+    await write(page, '#hsPostAdv label:has-text("Passa-alto") input', 110);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#hsPostAdv')).not.toHaveAttribute('open');
+    await expect(page.locator('#hsPostAdv > summary')).toBeFocused();
+    await expect(page.locator('#hsPostHpTech')).toContainText('110 Hz');
+    // Una misura finisce mentre si regola il volume generale: quella delle voci, che un progetto precedente non ha, poi quella del mix.
+    await page.evaluate(async () => {
+      const A = await import(new URL('custom/studio/audio.js', document.baseURI).href);
+      for (const k of window.HSW.studioApi.state.project.takes) { delete k.lufs; A.forgetBuffer('audio:' + k.audio); }
+    });
+    for (const [what, start] of [['decode', '#hsPostLevel'], ['render', '#hsMeasureBtn']]) {
+      await hold(page, what);
+      await page.locator(start).click();
+      await expect.poll(() => held(page, what)).toBeGreaterThan(0);
+      let half;
+      await press(page, '#hsMasterGain', { at: 70, by: -50, halfway: async () => {
+        await Promise.all([another(page, 'timeline'), release(page, what)]);
+        half = await value(page, '#hsMasterGain');
+      } });
+      expect(await value(page, '#hsMasterGain')).toBeLessThan(half);
+    }
+    await expect(page.locator('#hsPostResult')).toContainText('LUFS');
+    expect(t.errors).toEqual([]);
   });
 });

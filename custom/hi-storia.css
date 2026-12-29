@@ -97,7 +97,7 @@ body { font-family: var(--hs-font); }
   outline-offset: 2px;
   border-radius: 6px;
 }
-.hsw .paper-page-content:focus-visible { outline: none !important; }
+.hsw .paper-page-content:focus-visible, .hsw .settings-panel:focus-visible { outline: none !important; }
 .hsw-icon { width: 20px; height: 20px; flex-shrink: 0; pointer-events: none; display: block; }
 .hsw button > *, .hsw .doc-tab > * { pointer-events: none; }
 .hsw .doc-tab .doc-tab-close { pointer-events: auto; }
@@ -391,6 +391,7 @@ body[data-hsw-chrome="dark"] .hsw-about-logo { filter: brightness(0) invert(1); 
 .modal-content { border-radius: 18px; border: 0; box-shadow: 0 30px 80px var(--shadow-strong); font-family: var(--hs-font); }
 .modal-header { padding: 18px 22px; }
 .modal-body { padding: 18px 22px; }
+body[data-hsw-chrome="dark"] .goal-custom input::placeholder { color: var(--text-dim); } /* il grigio del browser, sul fondo scuro, si legge appena */
 .modal-footer { padding: 14px 22px 18px; }
 .export-option { border-radius: 14px; background: var(--bg); border-color: transparent; padding: 13px 16px; font-family: var(--hs-font); }
 .export-option:hover { transform: none; border-color: var(--accent); background: var(--bg-2); }
