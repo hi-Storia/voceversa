@@ -387,6 +387,10 @@ body[data-hsw-chrome="dark"] .hsw-about-logo { filter: brightness(0) invert(1); 
 .about-credits { margin-bottom: 8px; color: var(--text); }
 .about-dev a, .about-email a { color: var(--accent); font-weight: 700; }
 
+/* Una finestra si apre in dissolvenza, ma lei e i suoi pulsanti (transition: all) sono visibili da subito: ciò che è nascosto non può
+   ricevere il fuoco, e a computer occupato la dissolvenza parte tardi. Chiudendosi sparisce dopo aver sfumato, come prima. */
+.modal.open { transition-property: opacity; }
+.modal.open :is(.btn, .goal-preset) { transition-property: color, background-color, border-color, transform; }
 .modal-backdrop { background: rgba(16, 47, 58, 0.45); }
 .modal-content { border-radius: 18px; border: 0; box-shadow: 0 30px 80px var(--shadow-strong); font-family: var(--hs-font); }
 .modal-header { padding: 18px 22px; }
@@ -507,7 +511,8 @@ body.focus-mode .hsw-docbar:focus-within, body.focus-mode.show-ui .hsw-docbar { 
   .hsw-title-input { font-size: 24px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .hsw *, .hsw *::before, .hsw *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  /* 0s, non .01ms: con una durata, anche minima, i comandi di una finestra appena aperta restano nascosti un istante e il fuoco non vi entra. */
+  .hsw *, .hsw *::before, .hsw *::after { animation-duration: .01ms !important; transition-duration: 0s !important; scroll-behavior: auto !important; }
 }
 
 /* ---------------------------------------------------------------------

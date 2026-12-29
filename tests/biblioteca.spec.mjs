@@ -527,7 +527,14 @@ test.describe('Archivi di allora', () => {
     await expect(dlg).toContainText(`«${L.cue.note}»`);
     await expect(dlg).toContainText('Recupera il materiale');
     await expect(fresh.locator('#hsAskCancel')).toHaveCount(0);
-    await fresh.locator('#hsAskOk').click();
+    // Compare da sola, mentre la base sta per riportare il cursore nel documento appena aperto (100 ms): le lettere vi finivano in fondo, e
+    // Invio andava a capo invece di rispondere.
+    await fresh.waitForTimeout(300);
+    const text = await fresh.locator('.paper-editor-input').textContent();
+    await fresh.keyboard.type('abc');
+    await fresh.keyboard.press('Enter');
+    await expect(dlg).toHaveCount(0);
+    expect(await fresh.locator('.paper-editor-input').textContent()).toBe(text);
     await expect(fresh.locator('#hswTitle')).toHaveValue('Una mattina in piazza (esempio)');
     const st = await studioState(fresh);
     expect(st.project.cues.find(c => c.id === L.cue.id)).toMatchObject({ note: L.cue.note, position: L.cue.position, sample: null });

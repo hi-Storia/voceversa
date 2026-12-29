@@ -101,7 +101,7 @@ export function openCredits() {
   dlg.back = keyboardAt();
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeCredits(); } });
   document.getElementById('app').append(dlg);
-  setTimeout(() => { const b = $('#hsCreditsCopy'); if (b) b.focus(); }, 30);
+  $('#hsCreditsCopy').focus();
 }
 export function closeCredits() { const d = $('#hsCredits'); if (d) leaveDialog(d); }
 
@@ -281,6 +281,6 @@ export function openExportDialog({ change, setStatus, profile: initial = null, f
   dlg.back = keyboardAt() || from;
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeExportDialog(); } });
   document.getElementById('app').append(dlg);
-  setTimeout(() => { const r = dlg.querySelector('input[type=radio]:checked'); if (r) r.focus(); }, 30);
+  const r = dlg.querySelector('input[type=radio]:checked'); if (r) r.focus();
 }
 export function closeExportDialog() { const d = $('#hsExport'); if (d) leaveDialog(d); }

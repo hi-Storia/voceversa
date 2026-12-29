@@ -334,16 +334,18 @@
     let placed = false;
     const inText = e => { const text = editor && editor.editorEl; if (text && text.contains(e.target)) placed = true; };
     for (const type of ['pointerdown', 'keydown', 'beforeinput']) document.addEventListener(type, inText, true);
+    document.addEventListener('focusin', e => { if (e.target.closest('#settingsPanel')) placed = true; }); // o nelle Impostazioni, appena aperte
     document.addEventListener('hsw:doc', () => { placed = false; }); // un altro testo (ogni timer del core è seguito da questo avviso)
     // Lo stesso se l'utente sta scrivendo in un altro campo (titolo, ricerca,
     // moduli di Studio, il Diario che aspetta il progetto): le lettere finirebbero nel documento.
+    // E se davanti c'è una finestra o un menu: «aperto con suoni mancanti» compare da sola, proprio in quei 100 ms.
     wrap(Editor.prototype, 'Editor', 'focus', orig => function () {
       if (placed) return;
       const a = document.activeElement;
       const typingElsewhere = a && a !== document.body && a !== this.editorEl &&
         (a.matches('input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), textarea, select, #hsDiary') ||
          (a.isContentEditable && !(this.editorEl && this.editorEl.contains(a))));
-      if (typingElsewhere) return;
+      if (typingElsewhere || $('.modal.open, .hsw-pop')) return;
       const r = orig.apply(this, arguments);
       emit('hsw:caret', {}); // questo cursore non l'ha messo la persona: chi lo segue (la Partitura) deve saperlo
       return r;
@@ -1133,7 +1135,8 @@
     }, true);
   }
 
-  // Pannelli chiusi: non raggiungibili con Tab (inert) e gestione del focus.
+  // Pannelli chiusi: non raggiungibili con Tab (inert) e gestione del focus. Entra nella finestra nel momento in cui si apre: un tasto
+  // premuto prima agirebbe su ciò che sta dietro. Può farlo perché è già visibile, anche se compare in dissolvenza (.modal.open in hi-storia.css).
   function manageFocus() {
     const panels = [
       ['#settingsPanel', el => el.classList.contains('open')],
@@ -1149,9 +1152,8 @@
         el.inert = !open;
         if (open && !wasOpen && sel === '#settingsPanel') {
           el._hswReturn = document.activeElement;
-          // Il fuoco entra nel pannello, ma non si sposta se è già lì dentro (tastiera o lettore
-          // di schermo più rapidi del ritardo): altrimenti un Invio finirebbe su «Chiudi».
-          setTimeout(() => { if (el.contains(document.activeElement)) return; const f = el.querySelector('.panel-header button'); f && f.focus(); }, 50);
+          const f = el.querySelector('.panel-header button');
+          f && f.focus();
         }
         if (!open && wasOpen && el._hswReturn && el.contains(document.activeElement)) el._hswReturn.focus();
         wasOpen = open;
@@ -1165,12 +1167,9 @@
         const open = m.classList.contains('open');
         if (open && !wasOpen) {
           m._hswReturn = document.activeElement;
-          setTimeout(() => {
-            if (m.contains(document.activeElement)) return; // il fuoco è già nella finestra
-            const f = m.querySelector('.modal-body button, .modal-body input, .modal-footer .btn-primary, .modal-footer .btn-danger, .modal-header button');
-            f && f.focus();
-          }, 60);
-        } else if (!open && wasOpen && m._hswReturn && document.contains(m._hswReturn)) {
+          const f = m.querySelector('.modal-body button, .modal-body input, .modal-footer .btn-primary, .modal-footer .btn-danger, .modal-header button');
+          f && !m.contains(document.activeElement) && f.focus();
+        } else if (!open && wasOpen && m._hswReturn && document.contains(m._hswReturn) && !document.activeElement.closest('.modal.open')) { // se ne ha aperta un'altra, il fuoco è già lì
           try { m._hswReturn.focus({ preventScroll: true }); } catch (e) { /* elemento non più focalizzabile */ }
         }
         wasOpen = open;
@@ -1722,10 +1721,7 @@
       HSW.privacyExtra().then(extra => { if (extra) $('#hswPrivacySummary').insertAdjacentHTML('beforeend', ' ' + extra); }).catch(() => {});
     }
     privacyOpener = document.activeElement;
-    m.classList.add('open');
-    // Il fuoco entra nella finestra: Esc e Tab funzionano subito da tastiera.
-    const first = m.querySelector('.modal-header [data-hsw-close]');
-    if (first) setTimeout(() => first.focus(), 0);
+    m.classList.add('open'); // il fuoco vi entra con manageFocus
   }
   let privacyOpener = null;
   function closePrivacy() {
@@ -1736,7 +1732,7 @@
     privacyOpener = null;
   }
   HSW.openPrivacy = openPrivacy;
-  // Esc chiude la finestra anche se il fuoco non vi è ancora entrato.
+  // Esc chiude la finestra anche se il fuoco non è lì (un clic su un punto vuoto).
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#hswPrivacyModal.open')) { e.stopPropagation(); closePrivacy(); } });
 
   // 5.4 Aggiornamenti dell'applicazione ------------------------------------

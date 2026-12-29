@@ -933,7 +933,7 @@ async function init() {
   document.addEventListener('hsw:alldeleted', () => { if (S.project) store.markDeleted(S.project.docId); for (const docId of unsaved.keys()) store.markDeleted(docId); store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
   buildShell();
   initAside();
-  // Esc è di ciò che è aperto davanti, anche se il fuoco non è lì: non vi è ancora entrato, o un clic su un punto vuoto l'ha tolto.
+  // Esc è di ciò che è aperto davanti, anche se il fuoco non è lì: un clic su un punto vuoto l'ha tolto.
   let closing = false; // la base chiude le sue finestre e le Impostazioni prima che Esc arrivi all'ascoltatore qui sotto
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;

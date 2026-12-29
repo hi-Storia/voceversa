@@ -727,7 +727,7 @@ function askRemove(b) {
   go.addEventListener('click', () => { const v = dlg.querySelector('input[name=hs-remove-dest]:checked').value; closeRemoveDialog(); removeBrano(b, v === 'prev' ? prev.id : v === 'next' ? next.id : 'delete'); });
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeRemoveDialog(); } });
   document.getElementById('app').append(dlg);
-  setTimeout(() => go.focus(), 30);
+  go.focus();
 }
 function closeRemoveDialog() { const d = $('#hsRemoveDlg'); if (d) d.remove(); }
 /**
@@ -786,7 +786,7 @@ export function askClear() {
   });
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeClear(); } });
   document.getElementById('app').append(dlg);
-  setTimeout(() => go.focus(), 30);
+  go.focus();
 }
 function closeClear() { const d = $('#hsClearDlg'); if (d) d.remove(); }
 function clearScore(o) {
@@ -1136,7 +1136,7 @@ export function draftDialog(message, save, discard, next, stay = null) {
   go.addEventListener('click', () => { decided(); if (save()) next(); else if (stay) stay(); });
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); if (!stay) closeDraftDialog(); } });
   document.getElementById('app').append(dlg);
-  setTimeout(() => (stay ? dlg.querySelector('.modal-content') : go).focus(), 30);
+  (stay ? dlg.querySelector('.modal-content') : go).focus();
 }
 function closeDraftDialog() { const d = $('#hsDraftDlg'); if (!d) return; d.remove(); if (d.undecided) d.undecided(); }
 /**

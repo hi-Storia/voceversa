@@ -156,7 +156,7 @@ export function ask({ title, text, ok, cancel = uiText('Annulla'), danger = fals
         h('div', { class: 'modal-footer' }, cancel ? h('button', { type: 'button', class: 'btn btn-secondary', id: 'hsAskCancel', onclick: () => close(false) }, cancel) : null, okBtn)));
     dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); if (!firm) close(false); } });
     document.getElementById('app').append(dlg);
-    setTimeout(() => okBtn.focus(), 20);
+    okBtn.focus();
   });
 }
 
