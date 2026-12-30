@@ -80,8 +80,66 @@ function duckAutomation(param, timeline, from, at, db) {
 }
 let ctx = null;
 export function audioContext() {
-  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (!ctx) {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    // L'uscita scelta non c'è più: il browser ferma il contesto. Si riparte da quella del computer, una volta sola: se manca anche quella, basta.
+    ctx.addEventListener('error', () => { if (!moved) return; moved = false; output = ''; route().then(() => ctx.resume()).catch(() => {}); });
+    if (output) route();
+  }
   return ctx;
+}
+
+// ---------------------------------------------------------------- uscita
+// Da dove esce ciò che si ascolta (composizione, take, diario, suoni): '' è l'uscita del computer, come da sempre, e in quel
+// caso qui non si tocca nulla. Una scelta vale per il contesto audio (setSinkId: Chrome ed Edge) e per gli elementi <audio>.
+// Dove il contesto non la conosce (Firefox, Safari) il suo suono passa da un elemento <audio>, che la conosce.
+let output = '', capturing = false;
+let sink = '', moving = null, moved = false; // l'uscita chiesta per ultima al contesto (sinkId cambia solo a cose fatte), l'attesa, e se ne ha avuta una scelta
+let via = null, tap = null; // dove il contesto non la conosce: il punto da cui passa il suo suono, e l'elemento <audio> che lo porta fuori
+const elements = new Set(); // riferimenti deboli agli elementi <audio>: se si cambia uscita la seguono, anche mentre suonano
+export const canChooseOutput = () => 'setSinkId' in HTMLMediaElement.prototype;
+
+/** Porta il contesto sull'uscita scelta. Mai durante una presa continua: il contesto si ferma per qualche istante, e la voce con lui. */
+async function route() {
+  if (!ctx) return;
+  const id = capturing ? '' : output;
+  if (ctx.setSinkId) {
+    if (id !== sink) {
+      sink = id;
+      if (id) moved = true;
+      moving = ctx.setSinkId(id).catch(() => { if (id && sink === id) { sink = ''; return ctx.setSinkId('').catch(() => {}); } });
+    }
+    return moving;
+  }
+  if (!via) return; // non si è ancora ascoltato nulla
+  via.disconnect();
+  if (!id) { via.connect(ctx.destination); if (tap) tap.el.pause(); return; }
+  if (!tap) { tap = { node: ctx.createMediaStreamDestination(), el: new Audio() }; tap.el.srcObject = tap.node.stream; }
+  via.connect(tap.node);
+  try { await tap.el.setSinkId(id); await tap.el.play(); } catch (e) { if (id === output) { via.disconnect(); via.connect(ctx.destination); } }
+}
+export function setOutput(id) {
+  output = id;
+  for (const r of elements) { const el = r.deref(); if (el) el.setSinkId(id).catch(() => {}); else elements.delete(r); }
+  return route();
+}
+/** Il punto a cui si collega ciò che si ascolta da un contesto. */
+export function speaker(c) {
+  if (c !== ctx || c.setSinkId || !canChooseOutput()) return c.destination;
+  if (!via) { via = c.createGain(); via.connect(c.destination); if (output) route(); }
+  return via;
+}
+const follow = el => {
+  for (const r of elements) if (!r.deref()) elements.delete(r);
+  elements.add(new WeakRef(el));
+  return output ? el.setSinkId(output).catch(() => {}) : null;
+};
+/** Un elemento <audio> che esce dall'uscita scelta, ora e se cambia. */
+export function through(el) { if (canChooseOutput()) follow(el); return el; }
+/** Lo fa partire quando l'uscita è a posto (altrimenti l'inizio si sentirebbe da un'altra), se intanto lo si vuole ancora. */
+export async function start(el, still) {
+  if (canChooseOutput()) { await follow(el); if (!still()) return; }
+  return el.play();
 }
 
 const decoded = new Map(); // chiave sorgente → Promise<AudioBuffer>
@@ -143,7 +201,7 @@ export function scheduleTimeline(context, timeline, buffers, { from = 0, at = co
   const master = context.createGain();
   // Volume generale, più l'eventuale normalizzazione del mix (misurata).
   master.gain.value = (timeline.mix.master ?? 0.9) * Math.pow(10, (timeline.mix.normGainDb || 0) / 20);
-  master.connect(context.destination);
+  master.connect(speaker(context));
   const post = timeline.post;
   let meter = null;
   if (analyser) { meter = context.createAnalyser(); meter.fftSize = 2048; master.connect(meter); }
@@ -340,12 +398,25 @@ export function micSupport() {
   return { deviceId: !!s.deviceId, noiseSuppression: !!s.noiseSuppression, autoGainControl: !!s.autoGainControl, echoCancellation: !!s.echoCancellation };
 }
 
-/** Ingressi audio disponibili (i nomi compaiono solo dopo il permesso al microfono). */
-export async function listInputs() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
-  const all = await navigator.mediaDevices.enumerateDevices();
-  return all.filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
-    .map((d, i) => ({ id: d.deviceId, label: d.label || uiText`Microfono ${i + 1}` }));
+/**
+ * Il nome di un dispositivo dalla sua etichetta. Chrome chiama quello predefinito «Predefinito - nome», e ai dispositivi USB
+ * aggiunge un codice: il nome è quello, nell'elenco, con cui l'etichetta finisce.
+ */
+const tidy = label => label.replace(/\s*\([\da-f]{4}:[\da-f]{4}\)$/i, '');
+export const deviceName = (label, list) => list.map(d => d.name).filter(n => tidy(label).endsWith(n)).sort((a, b) => b.length - a.length)[0] || tidy(label);
+/**
+ * Microfoni e uscite: { mic, out }, ciascuno con list ([{ id, name, group }]: group è lo stesso per il microfono e le cuffie di
+ * una stessa cuffia), auto (il nome di quello che si usa se non se ne sceglie uno: nell'elenco è sempre il primo) e some (ce n'è
+ * almeno uno). I nomi il browser li dà solo dopo il permesso al microfono: prima l'elenco è vuoto.
+ */
+export async function listDevices() {
+  const media = navigator.mediaDevices, all = media && media.enumerateDevices ? await media.enumerateDevices() : [];
+  const kind = k => {
+    const found = all.filter(d => d.kind === k), first = found[0];
+    const list = found.filter(d => d.label && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications').map(d => ({ id: d.deviceId, name: tidy(d.label), group: d.groupId }));
+    return { list, auto: first && first.deviceId && first.label ? deviceName(first.label, list) : '', some: !!first };
+  };
+  return { mic: kind('audioinput'), out: kind('audiooutput') };
 }
 
 /** Apre il microfono; se quello scelto non c'è più usa il predefinito e lo segnala. */
@@ -357,6 +428,8 @@ async function openMic(mic = {}) {
   }
 }
 
+/** L'etichetta del microfono aperto: si mostra soltanto, non entra nelle impostazioni salvate con la take. */
+const openedDevice = stream => (stream.getAudioTracks()[0] || {}).label || '';
 /** Impostazioni effettive della presa (solo valori tecnici: nessun nome del dispositivo). */
 export function inputSettings(stream, fallback = false) {
   const t = stream.getAudioTracks()[0];
@@ -412,6 +485,7 @@ export async function startRecording({ onLevel, mic, deferStart = false, onEnded
   return {
     mime: rec.mimeType || mime || 'audio/webm',
     settings: inputSettings(stream, fallback),
+    device: openedDevice(stream),
     begin,
     elapsed: () => (started == null ? 0 : ((pausedAt ?? now()) - started - pausedTotal) / 1000),
     /** Pausa e ripresa della stessa take (MediaRecorder.pause/resume). */
@@ -477,12 +551,14 @@ export async function startCapture({ onLevel, mic, deferStart = false, onEnded }
   const { stream, fallback } = await openMic(mic);
   let src, node;
   try {
+    capturing = true;
+    await route(); // sull'uscita del computer: se quella scelta si staccasse, il contesto si fermerebbe
     if (c.state === 'suspended') await c.resume();
     src = c.createMediaStreamSource(stream);
     node = new AudioWorkletNode(c, 'hs-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit', processorOptions: { recording: !deferStart } });
     src.connect(node);
     node.connect(c.destination); // esce solo silenzio: serve perché il nodo venga elaborato
-  } catch (e) { release(stream); throw e; }
+  } catch (e) { release(stream); capturing = false; route(); throw e; }
   const stopMeter = meter(stream, onLevel);
   const rate = c.sampleRate;
   let chunks = [], frames = 0, started = !deferStart, paused = false, closed = false;
@@ -501,6 +577,8 @@ export async function startCapture({ onLevel, mic, deferStart = false, onEnded }
     stopMeter();
     try { node.port.postMessage({ type: 'close' }); src.disconnect(); node.disconnect(); } catch (e) { /* già scollegato */ }
     release(stream);
+    capturing = false;
+    route();
   };
   // Se il thread audio non risponde (contesto sospeso), il segmento si chiude con ciò che è arrivato.
   const cut = () => new Promise(resolve => {
@@ -511,6 +589,7 @@ export async function startCapture({ onLevel, mic, deferStart = false, onEnded }
   return {
     mime: 'audio/wav',
     settings: inputSettings(stream, fallback),
+    device: openedDevice(stream),
     sampleRate: rate,
     begin() { if (!started) { started = true; node.port.postMessage({ type: 'record' }); } },
     /** Secondi di audio del segmento in corso (le pause non contano). */
@@ -583,5 +662,5 @@ export async function startMonitor(onLevel, mic) {
   const c = audioContext();
   if (c.state === 'suspended') await c.resume();
   const stopMeter = meter(stream, onLevel);
-  return { settings: inputSettings(stream, fallback), stop() { stopMeter(); release(stream); } };
+  return { settings: inputSettings(stream, fallback), device: openedDevice(stream), stop() { stopMeter(); release(stream); } };
 }

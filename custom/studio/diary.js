@@ -35,7 +35,8 @@ import { uiText } from './i18n.js';
 
 import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, unread, unreadBox, inTurn, writeProject } from './shared.js';
 import { selection, excerpt } from './score.js';
-import { recPrefs, stopTakeAudio, stopMonitor } from './record.js';
+import { recPrefs, stopTakeAudio } from './record.js';
+import { stopMonitor } from './devices.js';
 import { ask } from './library.js';
 import { optimizeImage } from './diary-image.js';
 
@@ -415,7 +416,7 @@ async function togglePlay(takeId) {
   stopPlayback(); stopPreview(); stopTakeAudio();
   el.src = url;
   el.onended = () => { if (D.player && D.player.el === el) stopPlayer(); };
-  try { await el.play(); } catch (e) { if (D.player && D.player.el === el) D.player = null; }
+  try { await A.start(el, () => D.player && D.player.el === el); } catch (e) { if (D.player && D.player.el === el) D.player = null; }
   paintPlayer();
 }
 /** Il diario tace: prima di una registrazione, di un ascolto o di un cambio di ambiente. */
@@ -762,7 +763,7 @@ function mediaView(e) {
     else fileUrl(e.image.id, e.image.blob).then(u => { if (u) img.src = u; else img.replaceWith(h('p', { class: 'hs-hint' }, uiText('L’immagine non è in questo browser.'))); }).catch(() => {});
   }
   if (e.audio) {
-    const au = h('audio', { controls: true, preload: 'none', 'aria-label': uiText`Nota a voce, ${clock(e.audio.duration)}` });
+    const au = A.through(h('audio', { controls: true, preload: 'none', 'aria-label': uiText`Nota a voce, ${clock(e.audio.duration)}` }));
     au.addEventListener('play', () => { stopPlayer(); for (const x of document.querySelectorAll('#hsDiary audio, #hsDiaryReader audio')) if (x !== au) x.pause(); });
     out.push(h('div', { class: 'hs-dy-voice' }, au, h('span', {}, clock(e.audio.duration))));
     if (e.audio.url) au.src = e.audio.url;

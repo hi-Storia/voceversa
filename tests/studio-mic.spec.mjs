@@ -33,16 +33,20 @@ test('registrazione dal microfono simulato, stop, riascolto e nuova take', async
   await expect(page.locator('.hs-take audio').first()).toHaveAttribute('src', /^blob:/);
 });
 
-test('prova del microfono: livello visibile e microfono rilasciato cambiando ambiente', async ({ page }) => {
+test('elenco dei microfoni: aprendolo si vede se quello scelto sente, e cambiando ambiente il microfono si rilascia', async ({ page }) => {
   await openApp(page);
   await openDemo(page);
   await view(page, 'registrazione');
-  await page.locator('#hsMonitorBtn').click();
-  await expect(page.locator('#hsMonitorBtn')).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(() => page.locator('#hsMeter').evaluate(n => parseFloat(n.style.width) || 0)).toBeGreaterThan(0);
+  expect(await streams(page)).toBe(0); // da sola la pagina non apre il microfono
+  await page.locator('#hsMicMenu > summary').click();
+  for (const meter of ['#hsHearMeter', '#hsMeter']) await expect.poll(() => page.locator(meter).evaluate(n => parseFloat(n.style.width) || 0)).toBeGreaterThan(0);
+  await expect(page.locator('#hsHearText')).toHaveText('Ti sento');
   await expect(page.locator('#hsLevelMsg')).not.toHaveText('');
   expect(await streams(page)).toBe(1);
   await view(page, 'montaggio');
+  expect(await streams(page)).toBe(0);
+  await view(page, 'registrazione'); // e tornando non si riapre da sé
+  await expect(page.locator('#hsMicMenu')).not.toHaveAttribute('open');
   expect(await streams(page)).toBe(0);
 });
 
@@ -154,15 +158,16 @@ test('microfono: scelta del dispositivo, elaborazioni del browser e impostazioni
   await openApp(page);
   await openDemo(page);
   await view(page, 'registrazione');
-  await page.locator('.hs-mic-adv summary').click();
-  await page.locator('#hsMonitorBtn').click(); // dopo il permesso compaiono i dispositivi
-  await expect.poll(() => page.locator('#hsMicDevice option').count()).toBeGreaterThan(1);
-  await page.locator('#hsMonitorBtn').click();
-  const dev = await page.locator('#hsMicDevice option').nth(1).getAttribute('value');
-  await page.locator('#hsMicDevice').selectOption(dev);
+  await expect(page.locator('#hsMicMenu > summary')).toContainText('Fake Default Audio Input');
+  await page.locator('#hsMicMenu > summary').click();
+  await page.getByRole('radio', { name: 'Fake Audio Input 2' }).check();
+  await expect(page.locator('#hsMicMenu > summary')).toContainText('Fake Audio Input 2');
+  await page.locator('#hsMicMore').click();
   await page.locator('#hsMic-noiseSuppression').uncheck();
   await page.locator('#hsMic-autoGainControl').uncheck();
+  await page.keyboard.press('Escape');
   await page.locator('#hsRecBtn').click();
+  await expect(page.locator('#hsMicMenu')).toHaveText(/Fake Audio Input 2/); // anche registrando si legge con che cosa
   await page.waitForTimeout(1000);
   await page.locator('#hsRecBtn').click();
   await expect(page.locator('#hsRecStatus')).toContainText('Take salvata');
@@ -174,11 +179,14 @@ test('microfono: scelta del dispositivo, elaborazioni del browser e impostazioni
   expect(t.input.echoCancellation).toBe(false);
   expect(t.input.sampleRate).toBeGreaterThan(0);
   expect(t.input).not.toHaveProperty('label'); // nessun nome del dispositivo nel progetto
+  await page.locator('#hsMicMenu > summary').click();
   await expect(page.locator('#hsMicEffective')).toContainText('riduzione del rumore no');
+  await page.keyboard.press('Escape');
   // Un dispositivo che non c'è più: si usa il predefinito e lo si dice.
   await page.evaluate(() => localStorage.setItem('hs-studio-rec', JSON.stringify({ mic: { deviceId: 'scollegato' } })));
   await page.locator('#hsRecBtn').click();
   await expect(page.locator('#hsRecStatus')).toContainText('microfono predefinito');
+  await expect(page.locator('#hsMicMenu')).toContainText('Fake Default Audio Input'); // e si legge quale
   await page.waitForTimeout(800);
   await page.locator('#hsRecBtn').click();
   await expect(page.locator('#hsRecStatus')).toContainText('Take salvata');

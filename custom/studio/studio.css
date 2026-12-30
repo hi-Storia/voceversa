@@ -497,10 +497,8 @@ body[data-hsw-chrome="dark"] .modal :is(.hs-status.warn, .hs-cr-missing) { color
 .hs-timer.hs-countdown { font-size: 28px; color: var(--hs-danger); text-align: center; }
 .hs-recorder.counting .hs-rec-btn { opacity: .85; }
 .hs-countdown-opt { padding: 0 6px; }
-.hs-mic-adv { flex: 1 1 100%; margin-top: 4px; font-size: 12.5px; }
+.hs-mic-adv { margin: 4px 0 0; padding: 7px 10px 4px; border-top: 1px solid rgba(30, 96, 120, .14); font-size: 12.5px; }
 .hs-mic-adv summary { cursor: pointer; font: 700 12.5px/1.3 var(--hs-font); color: var(--hs-petrol); }
-.hs-mic-adv .hs-field { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 8px 0; }
-.hs-mic-adv select { font: 600 12.5px/1 var(--hs-font); padding: 5px 6px; border-radius: 8px; border: 1px solid rgba(30, 96, 120, .3); flex: 1 1 260px; max-width: 520px; }
 .hs-mic-flag { align-items: flex-start; margin: 4px 0; line-height: 1.4; }
 .hs-mic-flag input { margin-top: 3px; }
 .hs-take-trim { margin: 4px 0 0; font-size: 12.5px; color: var(--hs-muted); }
@@ -903,7 +901,38 @@ span.hs-mmark { pointer-events: none; cursor: default; }
 .hs-recnext-btn { font-weight: 800; }
 .recording.paused .hs-rec-btn { background: #8A5300; }
 .recording.paused .hs-dot { animation: none; }
+/* La pagina resta chiara in ogni tema: anche i suoi pulsanti hanno i colori dell'interfaccia, non quelli del foglio (--bg-2: il tasto scritto dentro). */
+#hsRecord .btn-secondary { --text: var(--hs-ink); --bg-2: #F3F7F9; --accent: var(--hs-petrol); --border-strong: rgba(30, 96, 120, .28); --hover: rgba(30, 96, 120, .07); }
+/* Microfono e ascolto: una riga sola, sempre nello stesso posto, con i nomi veri (devices.js). */
+/* Due nomi lunghi si dividono lo spazio; se uno solo è lungo, l'altro si legge intero. */
+.hs-dev-row { display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 4px 10px; margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(30, 96, 120, .14); }
+.hs-dev-row > .hs-dev { min-width: 0; }
+.hs-dev-row > span.hs-dev, .hs-dev-row > .hs-dev > summary { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border: 1px solid transparent; border-radius: 9px; background: transparent; font: 700 12.5px/1 var(--hs-font); color: var(--hs-ink); }
+.hs-dev .hsw-icon { flex: none; width: 16px; height: 16px; color: var(--hs-petrol); }
+.hs-dev-kind { flex: none; font-weight: 600; color: var(--hs-muted); }
+.hs-dev-row > .hs-dev b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.hs-dev-row > .btn { justify-self: end; height: 30px; font-size: 12.5px; white-space: nowrap; }
+.hs-dev > .hs-menu-pop { width: min(420px, calc(100vw - 16px)); max-width: none; max-height: min(560px, calc(100vh - 230px)); overflow: auto; padding: 10px 8px 8px; font: 500 13px/1.4 var(--hs-font); color: var(--hs-ink); }
+.hs-dev-title { margin: 0; padding: 0 8px 4px; font: 700 13px/1.3 var(--hs-font); color: var(--hs-petrol); }
+.hs-dev-opt { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 0 8px; align-items: start; padding: 6px 8px; border-radius: 8px; font-weight: 600; cursor: pointer; }
+.hs-dev-opt:hover { background: #F4F8F9; }
+.hs-dev-opt:has(:checked) { background: var(--hs-soft); }
+.hs-dev-opt input { width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--hs-petrol); }
+.hs-dev-opt small { grid-column: 2; font-size: 12px; font-weight: 500; color: var(--hs-muted); }
+.hs-dev-hear { grid-column: 2; display: flex; align-items: center; gap: 8px; margin-top: 5px; font-size: 12px; color: var(--hs-muted); }
+.hs-dev-hear .hs-meter { flex: 1 1 60px; height: 8px; background: #D3E2E8; }
+.hs-dev-hear .hs-meter-fill { display: block; }
+.hs-dev-hear.hs-dev-ok { color: var(--hs-success); }
+.hs-dev-news:not(:has([hidden])) { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px; padding: 5px 6px 5px 10px; border-radius: 10px; background: #FFF3DA; color: #6B4300; font: 600 12.5px/1.4 var(--hs-font); }
+.hs-dev-news > span { flex: 1; min-width: 0; }
+.hs-dev-news > [hidden] { display: none; }
+.hs-dev-ask { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.hs-dev-ask:empty { display: none; }
 .hs-console-msgs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; }
+/* Durante la prova della voce la riga dei messaggi è sua: domanda e risposte, vicine. */
+.testing .hs-console-msgs > :not(.hs-status, .hs-dev-ask, .hs-rec-session) { display: none; }
+.hs-rec-console.testing .hs-console-msgs .hs-status { flex: 0 1 auto; font-weight: 650; }
+.testing .hs-status:not(.live, .warn) { color: var(--hs-ink); }
 .hs-console-msgs:not(:has(button, .hs-rec-session)) { margin-top: 0; }
 .hs-console-msgs .btn-sm { height: 30px; font-size: 12.5px; }
 .hs-console-msgs .hs-status { flex: 1 1 260px; margin: 2px; min-height: 18px; }

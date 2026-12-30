@@ -55,7 +55,8 @@ for (const vp of [{ width: 1366, height: 768 }, { width: 1024, height: 600 }, { 
     await page.locator('#hsFocusBtn').click();
     await expect(page.locator('.hs-rec-layout')).toHaveClass(/hs-focus/);
     await expect(page.locator('.hs-rec-side')).toBeHidden();
-    for (const sel of ['#hsCountdown', '.hs-mic-adv', '.hs-takes', '#hsMonitorBtn']) await expect(page.locator(sel)).toHaveCount(0);
+    for (const sel of ['#hsCountdown', '.hs-takes', '#hsImportBtn']) await expect(page.locator(sel)).toHaveCount(0);
+    for (const sel of ['#hsMicMenu', '#hsOutMenu', '#hsTryVoice']) expect(await inView(page, sel), sel).toBe(true); // microfono e ascolto servono anche qui
     await expect(kicker(page)).toContainText('Brano B');
     // La posizione di lettura resta (fin dove la nuova impaginazione lo consente).
     const [top, max] = await page.evaluate(() => { const v = document.querySelector('#hsRecord'); return [v.scrollTop, v.scrollHeight - v.clientHeight]; });

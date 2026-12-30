@@ -57,7 +57,7 @@ export default defineConfig({
     {
       // Microfono simulato da Chromium: permessi concessi, segnale sintetico.
       name: 'studio-mic',
-      testMatch: /(studio-mic|consecutiva|appunti-mic|diario-mic|elimina-documento-mic|voce-non-salvata-mic|salvataggi-insieme-mic|ascolto-in-attesa-mic|copie-complete-mic)\.spec\.mjs/,
+      testMatch: /(studio-mic|consecutiva|appunti-mic|diario-mic|elimina-documento-mic|voce-non-salvata-mic|salvataggi-insieme-mic|ascolto-in-attesa-mic|copie-complete-mic|dispositivi-mic)\.spec\.mjs/,
       use: {
         baseURL: `http://localhost:${DIST_PORT}/scrittura/`,
         permissions: ['microphone'],

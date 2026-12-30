@@ -11,12 +11,14 @@ import { notesOfBrano } from './notes.js';
 import { measureBuffer } from './post.js';
 import { ask } from './library.js';
 import { HOT, classifyLevel, analyzeTake, trimProposal } from './levels.js';
+import { deviceRow, deviceNews, testAsk, testing, endTest, readDevices, tellDevices, settleDevices, stopMonitor } from './devices.js';
 
 const STEP = 0.05;     // un valore di livello ogni 50 ms
 const WAVE_SECONDS = 8;
 
 // Preferenze del registratore: restano in questo browser (non sono contenuti).
-// countdown, mic: come prima; side: elenco dei brani aperto; scale: dimensione
+// countdown, mic: come prima; out: uscita scelta per ascoltare ('' è quella
+// del computer); side: elenco dei brani aperto; scale: dimensione
 // del copione (indice in SCALES); keys: scorciatoie da tastiera attive;
 // consecutive: registrazione consecutiva.
 const PREFS_KEY = 'hs-studio-rec';
@@ -26,9 +28,9 @@ export function recPrefs() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch (e) { p = {}; }
   const scale = Number.isInteger(p.scale) && p.scale >= 0 && p.scale < SCALES.length ? p.scale : SCALE_DEFAULT;
-  return { countdown: !!p.countdown, mic: { ...A.MIC_DEFAULTS, ...(p.mic || {}) }, side: p.side !== false, scale, keys: p.keys !== false, consecutive: !!p.consecutive, prep: p.prep !== false };
+  return { countdown: !!p.countdown, mic: { ...A.MIC_DEFAULTS, ...(p.mic || {}) }, out: typeof p.out === 'string' ? p.out : '', side: p.side !== false, scale, keys: p.keys !== false, consecutive: !!p.consecutive, prep: p.prep !== false };
 }
-function savePrefs(change) {
+export function savePrefs(change) {
   const p = recPrefs();
   change(p);
   try { localStorage.setItem(PREFS_KEY, JSON.stringify(p)); } catch (e) { /* preferenza non essenziale */ }
@@ -130,7 +132,7 @@ export function renderRecord() {
     html: dir < 0 ? `<span aria-hidden="true">←</span><span>${x ? x.letter : ''}</span>` : `<span>${x ? x.letter : ''}</span><span aria-hidden="true">→</span>`, 'aria-label': x ? uiText`Brano ${dir < 0 ? uiText('precedente') : uiText('successivo')}, ${x.letter}` : (dir < 0 ? uiText('Nessun brano precedente') : uiText('Nessun brano successivo')) });
   // Tutti i brani hanno una voce: un momento per annotare (mai registrando o in concentrazione).
   const voiced = rec ? null : hooks.diaryStory(), story = focus ? null : voiced;
-  const consoleBar = h('div', { class: 'hs-recorder hs-rec-console' + (rec ? ' recording' : '') + (counting ? ' counting' : '') + (paused ? ' paused' : '') + (consecutive ? ' consecutive' : ''), id: 'hsRecConsole', role: 'group', 'aria-label': uiText('Registratore') },
+  const consoleBar = h('div', { class: 'hs-recorder hs-rec-console' + (rec ? ' recording' : '') + (counting ? ' counting' : '') + (paused ? ' paused' : '') + (consecutive ? ' consecutive' : '') + (testing() ? ' testing' : ''), id: 'hsRecConsole', role: 'group', 'aria-label': uiText('Registratore') },
     h('div', { class: 'hs-console-row' },
       navBtn('hsPrevBrano', prev, -1),
       h('span', { class: 'hs-console-where', id: 'hsRecWhere', title: uiText`Brano ${b.letter}, ${b.index + 1} di ${brani.length}` + (consecutive ? uiText(' · registrazione consecutiva') : '') + (keys ? uiText(' · ← → per cambiare brano') : '') }, h('b', {}, b.letter), ` ${b.index + 1}/${brani.length}`),
@@ -144,25 +146,27 @@ export function renderRecord() {
         h('canvas', { class: 'hs-rec-wave', id: 'hsRecWave', 'aria-hidden': 'true', width: '480', height: '44' }),
         h('span', { class: 'hs-level-msg', id: 'hsLevelMsg', role: 'status', 'aria-live': 'polite' }, S.monitor ? uiText('Parla: controlla il livello') : '')),
       nb ? navBtn('hsNextBrano', nb, 1) : h('button', { class: 'btn btn-primary btn-sm', id: 'hsNextBrano', type: 'button', disabled: !!rec, onclick: () => hooks.setView('montaggio') }, uiText('Vai al montaggio →'))),
+    deviceRow(),
+    deviceNews(),
     h('div', { class: 'hs-console-msgs' },
       !rec && last ? h('button', { class: 'btn btn-secondary btn-sm hs-playlast', id: 'hsPlayLast', type: 'button', 'aria-pressed': String(!!playing), onclick: () => togglePlayLast(b), title: uiText`${playing ? uiText('Pausa') : uiText('Ascolta')} l'ultima take di questo brano (Spazio)`,
         html: `<span aria-hidden="true">${playing ? '❚❚' : '▶'}</span><span>${playing ? uiText('Pausa') : uiText("Ascolta l'ultima")}</span>${kbd(uiText('Spazio'), keys)}` }) : null,
       !rec && last && last.id !== sel ? h('button', { class: 'btn btn-secondary btn-sm', id: 'hsUseLast', type: 'button', onclick: () => chooseTake(b.id, last.id), title: uiText("Usa l'ultima take di questo brano nel montaggio") }, uiText("Usa l'ultima")) : null,
       !rec && todo && todo.id !== (nb && nb.id) ? h('button', { class: 'btn btn-secondary btn-sm hs-todo-btn', id: 'hsNextTodo', type: 'button', onclick: () => goBrano(todo.id), title: uiText`Il prossimo brano ancora senza take: ${todo.letter}` }, uiText`Da registrare: ${todo.letter}`) : null,
       h('p', { class: 'hs-status', id: 'hsRecStatus', role: 'status' }),
+      testAsk(),
       h('p', { class: 'hs-rec-note', id: 'hsRecNote', role: 'status', 'aria-live': 'polite' }),
       sessionLine(),
       story));
 
-  // Strumenti, microfono, scorciatoie e take: nella vista completa.
+  // Strumenti, scorciatoie e take: nella vista completa.
   const tl = h('ol', { class: 'hs-takes', 'aria-label': uiText('Take registrate') });
   takes.forEach((t, i) => tl.append(takeRow(b, t, i, t.id === sel)));
   const tools = h('div', { class: 'hs-rec-tools' },
     h('label', { class: 'hs-check hs-countdown-opt' }, h('input', { type: 'checkbox', id: 'hsCountdown', checked: prefs.countdown, disabled: !!rec, onchange: e => savePrefs(p => { p.countdown = e.target.checked; }) }), h('span', {}, uiText('Conto alla rovescia (3 s)'))),
     h('label', { class: 'hs-check hs-consecutive-opt', title: uiText('Con → (o «Registra il successivo») la take si salva e la registrazione continua nel brano successivo, senza fermarsi') }, h('input', { type: 'checkbox', id: 'hsConsecutive', checked: prefs.consecutive, disabled: !!rec, onchange: e => { savePrefs(p => { p.consecutive = e.target.checked; }); renderRecord(); } }), h('span', {}, uiText('Registrazione consecutiva (un brano dopo l\'altro)'))),
-    h('button', { class: 'btn btn-secondary btn-sm', type: 'button', id: 'hsMonitorBtn', disabled: !!rec, 'aria-pressed': String(!!S.monitor), onclick: toggleMonitor, html: sicon('headphones') + `<span>${S.monitor ? uiText('Interrompi la prova') : uiText('Prova il microfono')}</span>` }),
     h('button', { class: 'btn btn-secondary btn-sm', type: 'button', id: 'hsImportBtn', disabled: !!rec, onclick: () => { S.importFor = b.id; importHere = here(); $('#hsImportAudio').click(); }, html: icon('open') + uiText('<span>Importa un file</span>') }));
-  const extra = h('div', { class: 'hs-rec-extra' }, tools, micPanel(!!rec), keysPanel(prefs),
+  const extra = h('div', { class: 'hs-rec-extra' }, tools, keysPanel(prefs),
     takes.length ? h('div', { class: 'hs-takes-head' }, h('h3', {}, 'Take'), rec ? null : hooks.diaryLink('take', b.id)) : h('p', { class: 'hs-hint' }, uiText('Le registrazioni restano tutte finché non le elimini tu: potrai scegliere quella da usare.')),
     tl);
   el.append(h('div', { class: 'hs-rec-layout' + (sideOpen ? '' : ' hs-side-closed') + (focus ? ' hs-focus' : '') + (rec ? ' hs-busy' : '') },
@@ -224,7 +228,7 @@ function setScale(d) {
 }
 let noteTimer = null;
 /** Avviso breve accanto ai controlli (tasti non disponibili, ecc.). */
-function note(msg) {
+export function note(msg) {
   const n = $('#hsRecNote');
   if (!n) return;
   n.textContent = msg;
@@ -254,11 +258,12 @@ async function togglePlayLast(b) {
     if (!r) { stopTakeAudio(); note(uiText('Audio della take non trovato in questo browser.')); return; }
     el.src = URL.createObjectURL(r.blob);
     el.onended = () => { if (S.takeAudio && S.takeAudio.el === el && S.view === 'registrazione') renderRecord(); };
-    await el.play();
+    await A.start(el, () => S.takeAudio && S.takeAudio.el === el);
   } catch (e) { note(uiText('Impossibile ascoltare la take: ') + (e.message || e)); }
   renderRecord();
 }
 export function stopTakeAudio() {
+  endTest(); // anche ciò che si è detto per provare
   const cur = S.takeAudio;
   if (!cur) return;
   S.takeAudio = null;
@@ -290,7 +295,7 @@ function keysPanel(prefs) {
 function onRecordKey(e) {
   if (S.view !== 'registrazione' || !ready() || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
   if (!S.resolved || !S.resolved.brani.length || !recPrefs().keys) return;
-  if (document.querySelector('.modal.open, dialog[open], #settingsPanel.open, [role="menu"]:not([hidden])')) return;
+  if (document.querySelector('.modal.open, dialog[open], #settingsPanel.open, [role="menu"]:not([hidden]), #hsRecord details.hs-menu[open]')) return;
   const a = document.activeElement;
   if (a && a.closest && a.closest('#hsDiary')) return; // nel diario i tasti sono del diario
   const k = e.key === ' ' || e.key === 'Spacebar' ? 'Space' : e.key;
@@ -559,7 +564,7 @@ function wireMargin(body) {
 
 function takeRow(b, t, i, chosen) {
   const stale = t.textHash !== b.hash;
-  const audio = h('audio', { controls: true, preload: 'none', 'aria-label': uiText`Ascolta da sola la take ${t.name || i + 1}` });
+  const audio = A.through(h('audio', { controls: true, preload: 'none', 'aria-label': uiText`Ascolta da sola la take ${t.name || i + 1}` }));
   store.getAudio(t.audio).then(r => { if (r) { audio.src = URL.createObjectURL(r.blob); audio.dataset.revoke = audio.src; } }).catch(() => {});
   const name = h('input', { class: 'hs-take-name', type: 'text', value: t.name || '', placeholder: uiText`Take ${i + 1}`, 'aria-label': uiText('Nome della take'), maxlength: '60',
     onchange: e => { t.name = e.target.value.trim(); persist(); } });
@@ -587,7 +592,7 @@ function trimLine(b, t) {
     h('button', { class: 'hs-linkbtn', type: 'button', 'data-trim': 'apply', title: uiText('Taglio non distruttivo: conserva un breve respiro prima e dopo la voce'), onclick: () => applyTrim(b, t, tp) }, uiText('Togli i silenzi')));
 }
 
-function setStatus(msg, kind = '', brano = S.selected) {
+export function setStatus(msg, kind = '', brano = S.selected) {
   S.lastStatus = { msg, kind, brano };
   const s = $('#hsRecStatus');
   if (s) { s.textContent = msg; s.className = 'hs-status ' + kind; }
@@ -598,20 +603,28 @@ function setStatus(msg, kind = '', brano = S.selected) {
 // Storia dei picchi (20 al secondo): serve alla forma d'onda e a distinguere
 // le pause volute dai problemi del microfono (vedi levels.js).
 const levelState = { history: [], hot: 0, cls: { hadSpeech: false, hadSignal: false } };
-function resetLevels() { levelState.history = []; levelState.hot = 0; levelState.cls = { hadSpeech: false, hadSignal: false }; }
-function showLevel(v) {
-  const m = $('#hsMeter');
-  if (m) m.style.width = Math.min(100, Math.round(Math.sqrt(v) * 100)) + '%';
+export function resetLevels() { levelState.history = []; levelState.hot = 0; levelState.cls = { hadSpeech: false, hadSignal: false }; }
+/** Il microfono si è chiuso: livello, onda e messaggio tornano a riposo. */
+export function clearLevel() {
+  resetLevels();
+  drawWave();
+  const m = $('#hsMeter'), msg = $('#hsLevelMsg');
+  if (m) m.style.width = '0';
+  if (msg) { msg.textContent = ''; msg.className = 'hs-level-msg'; }
+}
+/** Mostra il livello e restituisce che cosa se ne capisce (vedi classifyLevel). */
+export function showLevel(v) {
+  // Nella barra e, se è aperto, nell'elenco dei microfoni (devices.js).
+  for (const m of document.querySelectorAll('#hsMeter, #hsHearMeter')) m.style.width = Math.min(100, Math.round(Math.sqrt(v) * 100)) + '%';
   const now = performance.now();
   if (v >= HOT) levelState.hot = now;
   const hist = levelState.history;
   hist.push(v);
   if (hist.length > WAVE_SECONDS / STEP * 4) hist.splice(0, hist.length - WAVE_SECONDS / STEP);
   drawWave();
-  const msg = $('#hsLevelMsg');
-  if (!msg) return;
-  const r = classifyLevel(hist, STEP, levelState.cls, now - levelState.hot < 1500);
-  if (msg.textContent !== r.text) { msg.textContent = r.text; msg.className = 'hs-level-msg ' + r.kind; }
+  const msg = $('#hsLevelMsg'), r = classifyLevel(hist, STEP, levelState.cls, now - levelState.hot < 1500);
+  if (msg && msg.textContent !== r.text) { msg.textContent = r.text; msg.className = 'hs-level-msg ' + r.kind; }
+  return r;
 }
 /** Forma d'onda scorrevole degli ultimi secondi (inviluppo dei picchi). */
 function drawWave() {
@@ -628,20 +641,7 @@ function drawWave() {
   });
 }
 
-async function toggleMonitor() {
-  if (S.monitor) { stopMonitor(); renderRecord(); return; }
-  try {
-    resetLevels();
-    S.monitor = await A.startMonitor(showLevel, recPrefs().mic);
-    S.lastInput = S.monitor.settings;
-    renderRecord();
-    if (S.monitor.settings.fallback) setStatus(uiText('Il microfono scelto non è disponibile: uso quello predefinito del sistema.'), 'warn');
-    refreshInputs();
-  } catch (e) { setStatus(micError(e), 'error'); }
-}
-export function stopMonitor() { if (S.monitor) { S.monitor.stop(); S.monitor = null; } }
-
-const micError = e => (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError'))
+export const micError = e => (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError'))
   ? uiText('Il browser non ha concesso il microfono. Consenti l\'accesso dall\'icona nella barra degli indirizzi, oppure importa un file audio.')
   : (e && e.name === 'NotFoundError') ? uiText('Nessun microfono trovato. Collegane uno oppure importa un file audio.')
     : uiText('Impossibile usare il microfono: ') + ((e && e.message) || e);
@@ -681,6 +681,7 @@ async function startRecording(b) {
     S.recStarting = false; // da qui vale S.recorder
     if (consecutive) S.recSession = mine.session = { project: S.project, items: [], done: false };
     S.lastInput = rec.settings;
+    settleDevices();
     HSW.setDirty(uiText('Registrazione'), uiText('Registrazione in corso: non ancora salvata'));
     if (prefs.countdown) {
       // Il microfono è già aperto (il livello si vede); la ripresa parte allo zero.
@@ -698,7 +699,7 @@ async function startRecording(b) {
     S.recTimer = setInterval(() => { const t = $('#hsTimer'); if (t && S.recorder && !S.recorder.counting) t.textContent = fmtTime(S.recorder.elapsed()); }, 100);
     renderRecord();
     liveStatus(mine);
-    refreshInputs();
+    readDevices(); // se il permesso al microfono è di adesso, i nomi ci sono solo ora
   } catch (e) {
     if (mine && S.recorder === mine) { S.recorder = null; mine.cancel(); renderRecord(); } // il microfono si è staccato durante il conto alla rovescia
     HSW.setDirty(uiText('Registrazione'), false);
@@ -810,6 +811,7 @@ export async function stopRecording() {
 async function closeRecording(rec) {
   clearInterval(S.recTimer);
   S.recorder = null;
+  tellDevices(); // il microfono da usare adesso può non essere più quello con cui si registrava
   HSW.setDirty(uiText('Registrazione'), false);
   // Documento eliminato: la registrazione se ne va con lui, e il microfono si chiude.
   if (store.isDeleted(rec.project.docId)) { rec.cancel(); syncUndecided(); return; }
@@ -993,47 +995,12 @@ function restoreTrim(b) {
   setStatus(uiText('Silenzi ripristinati: la take torna intera.'), 'ok', b.id);
 }
 
-// ------------------------------------------------------------------ microfono
-const FLAG = {
-  noiseSuppression: [uiText('Riduzione del rumore del browser'), uiText('attenua ventole e brusio; su alcune voci può rendere il suono metallico.')],
-  autoGainControl: [uiText('Volume automatico del browser'), uiText('alza le voci deboli; nelle pause può far salire il rumore di fondo.')],
-  echoCancellation: [uiText("Cancellazione dell'eco"), uiText('serve nelle chiamate con altoparlanti; per leggere di solito non serve.')]
-};
-const restartMonitor = () => { if (S.monitor) { stopMonitor(); toggleMonitor(); } };
-/** Scelta del microfono e elaborazioni del browser (impostazioni avanzate). */
-function micPanel(busy) {
-  const prefs = recPrefs(), sup = A.micSupport();
-  const inputs = S.inputs || [];
-  const sel = h('select', { id: 'hsMicDevice', disabled: busy || !sup.deviceId, onchange: e => { savePrefs(p => { p.mic.deviceId = e.target.value; }); restartMonitor(); } },
-    h('option', { value: '' }, uiText('Predefinito del sistema')),
-    ...inputs.map(d => h('option', { value: d.id, selected: d.id === prefs.mic.deviceId }, d.label)));
-  if (prefs.mic.deviceId && !inputs.some(d => d.id === prefs.mic.deviceId)) sel.append(h('option', { value: prefs.mic.deviceId, selected: true }, uiText('Microfono scelto in precedenza (non trovato)')));
-  const eff = S.lastInput;
-  return h('details', { class: 'hs-mic-adv', open: S.micOpen || null, ontoggle: e => { S.micOpen = e.target.open; if (S.micOpen) refreshInputs(); } },
-    h('summary', {}, uiText('Microfono e impostazioni di registrazione')),
-    h('div', { class: 'hs-field' }, h('label', { for: 'hsMicDevice' }, uiText('Microfono')), sel,
-      inputs.length && inputs.every(d => /^Microfono \d+$/.test(d.label)) ? h('small', {}, uiText("I nomi dei microfoni compaiono dopo aver concesso l'accesso (per esempio con «Prova il microfono»).")) : null),
-    ...A.MIC_FLAGS.map(k => h('label', { class: 'hs-check hs-mic-flag' },
-      h('input', { type: 'checkbox', id: 'hsMic-' + k, checked: !!prefs.mic[k], disabled: busy || !sup[k], onchange: e => { savePrefs(p => { p.mic[k] = e.target.checked; }); restartMonitor(); } }),
-      h('span', {}, h('strong', {}, FLAG[k][0]), ': ', FLAG[k][1], !sup[k] ? uiText(' (non regolabile in questo browser)') : '',
-        eff && eff[k] !== undefined && eff[k] !== !!prefs.mic[k] ? h('em', { class: 'hs-warn' }, uiText` Il browser l'ha lasciata ${eff[k] ? uiText('attiva') : uiText('spenta')}.`) : null))),
-    eff ? h('p', { class: 'hs-hint', id: 'hsMicEffective' }, uiText("Impostazioni effettive dell'ultima presa: ") + inputSummary(eff) + '.') : null,
-    h('p', { class: 'hs-hint' }, uiText('Le impostazioni restano in questo browser. Ogni take conserva quelle effettivamente usate (senza il nome del dispositivo).')));
-}
+// ------------------------------------------------------------------ impostazioni della presa (la scelta è in devices.js)
 const yes = v => (v === undefined ? uiText('non dichiarata') : v ? uiText('sì') : 'no');
 export function inputSummary(i) {
   return [uiText`riduzione del rumore ${yes(i.noiseSuppression)}`, uiText`volume automatico ${yes(i.autoGainControl)}`, uiText`cancellazione dell'eco ${yes(i.echoCancellation)}`,
     i.sampleRate ? `${(i.sampleRate / 1000).toLocaleString(uiText('it-IT'))} kHz` : null, i.channelCount ? (i.channelCount === 1 ? 'mono' : uiText`${i.channelCount} canali`) : null,
     i.fallback ? uiText('microfono predefinito al posto di quello scelto') : null].filter(Boolean).join(', ');
-}
-async function refreshInputs() {
-  try {
-    const list = await A.listInputs();
-    if (JSON.stringify(list) === JSON.stringify(S.inputs || null)) return;
-    S.inputs = list;
-    const d = $('.hs-mic-adv');
-    if (d && !S.recorder) d.replaceWith(micPanel(false));
-  } catch (e) { /* elenco non essenziale */ }
 }
 
 export function chooseTake(branoId, takeId) {
@@ -1080,6 +1047,7 @@ function deleteTake(b, t, i) {
 
 /** Ascolta la take insieme al resto della composizione, dal brano precedente al successivo. */
 async function playInContext(b, t) {
+  stopTakeAudio();
   stopPlayback();
   const mine = S.starting = {};
   hooks.diaryQuiet();

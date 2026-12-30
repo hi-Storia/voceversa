@@ -180,10 +180,13 @@ for (const [w, hgt] of [[1366, 768], [1024, 600]]) {
     await page.setViewportSize({ width: w, height: hgt });
     await openApp(page);
     await demoWithVoices(page);
+    await page.locator('#hsMicMenu > summary').click();
     await page.locator('.hs-mic-adv summary').click();
     const overflow = () => page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
     expect(await overflow()).toBe(false);
-    for (const s of ['.hs-recorder', '.hs-mic-adv']) expect(await page.locator(s).evaluate(e => e.scrollWidth <= e.clientWidth + 1), s).toBe(true);
+    for (const s of ['.hs-recorder', '#hsDevRow', '#hsMicMenu .hs-menu-pop']) expect(await page.locator(s).evaluate(e => e.scrollWidth <= e.clientWidth + 1), s).toBe(true);
+    const pop = await page.locator('#hsMicMenu .hs-menu-pop').boundingBox();
+    expect(pop.y).toBeGreaterThanOrEqual(0); expect(pop.y + pop.height).toBeLessThanOrEqual(hgt); // se non ci sta tutto scorre
     await view(page, 'montaggio');
     expect(await overflow()).toBe(false);
     const tl = await page.locator('.hs-timeline').boundingBox();

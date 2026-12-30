@@ -754,7 +754,7 @@ export async function previewSample(id) {
     if (S.preview !== src) return;
     src.buffer = buf;
     const g = c.createGain(); g.gain.value = 0.8;
-    src.connect(g).connect(c.destination);
+    src.connect(g).connect(A.speaker(c));
     src.start();
     src.stop(c.currentTime + Math.min(buf.duration, 8));
   } catch (e) { if (S.preview === src) core.notify('error', uiText('Impossibile ascoltare il campione: ') + e.message); }

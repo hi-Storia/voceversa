@@ -10,7 +10,8 @@ import { uiText } from './i18n.js';
 import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, flushSaves, resolve, compose, allSamples, sampleById, fetchBytes, download, stopPlayback, stopPreview, debounce, trackOpen, trackStop, waiting, ready, unread, noBrani, whenReady, latest, materialsArriving, savesOf, projectOf, unsaved, syncUnsaved, arrived, trackInput, trackReset, attachAnchors, migrateLegacy, mirrorNew, dropMirror, inFront } from './shared.js';
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey, closeScoreDialogs } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, askUnsaved, setAsideTab } from './notes.js';
-import { renderRecord, stopRecording, stopMonitor, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
+import { renderRecord, stopRecording, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
+import { stopMonitor, startDevices } from './devices.js';
 import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
 import { openExportDialog, closeExportDialog, openCredits, notReady } from './export.js';
 import { loadUserSamples, closeLibrary, ask } from './library.js';
@@ -933,6 +934,7 @@ async function init() {
   document.addEventListener('hsw:alldeleted', () => { if (S.project) store.markDeleted(S.project.docId); for (const docId of unsaved.keys()) store.markDeleted(docId); store.clearAll().then(loadUserSamples).catch(err => core.notify('error', uiText('Registrazioni non eliminate: ') + err.message)); });
   buildShell();
   initAside();
+  startDevices();
   // Esc è di ciò che è aperto davanti, anche se il fuoco non è lì: un clic su un punto vuoto l'ha tolto.
   let closing = false; // la base chiude le sue finestre e le Impostazioni prima che Esc arrivi all'ascoltatore qui sotto
   document.addEventListener('keydown', e => {

@@ -102,7 +102,7 @@ async function tryRemove(page) {
  * quanti ne ha azionati.
  */
 const touch = (page, panel) => page.evaluate(async sel => {
-  const skip = '#hsRecBtn, #hsMonitorBtn, #hsImportBtn, #hsMissImport, #hsExportAudio, #hsDemoBtn, #hsDemo2Btn, [id*=Play], [id*=Listen], .hs-in-context, [data-diary]';
+  const skip = '#hsRecBtn, #hsTryVoice, #hsImportBtn, #hsMissImport, #hsExportAudio, #hsDemoBtn, #hsDemo2Btn, [id*=Play], [id*=Listen], .hs-in-context, [data-diary]';
   const tick = () => new Promise(go => setTimeout(go, 0));
   const confirm = async () => {
     await tick();

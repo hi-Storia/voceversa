@@ -1,16 +1,16 @@
-// Hi-Storia Studio — menu a discesa del Montaggio (riprogettazione del 07/12/2026).
+// Hi-Storia Studio — menu a discesa del Montaggio (riprogettazione del 07/12/2026) e dei dispositivi in Registrazione.
 //
 // Un <details> con il pulsante (summary) e un riquadro sopra la pagina: le operazioni
 // occasionali escono dal pannello e restano a un clic. Il riquadro è in posizione fissa,
 // così non è tagliato dal pannello inferiore e si apre verso l'alto quando sotto non c'è
 // spazio. L'apertura sopravvive al ridisegno del Montaggio (S.montage.openMenu): un
 // interruttore nel menu (anteprima, confronto) lo lascia aperto; un comando lo chiude.
-// Si chiude con Esc (onMontageKey), con un clic fuori o scegliendo un comando.
+// Si chiude con Esc (onMontageKey; in Registrazione devices.js), con un clic fuori o scegliendo un comando.
 
 import { S, h } from './shared.js';
 
 /** Posiziona il riquadro di un menu aperto rispetto al suo pulsante. */
-function place(d) {
+export function place(d) {
   const pop = d.querySelector(':scope > .hs-menu-pop'), btn = d.querySelector(':scope > summary');
   if (!pop || !btn) return;
   const r = btn.getBoundingClientRect();
