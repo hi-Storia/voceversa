@@ -1113,7 +1113,7 @@ export function guardDraft(next, what = uiText('continuare'), stay = null) {
 }
 /**
  * Finestra «Modifica non salvata» (la stessa per indicazioni e appunti):
- * Salva e continua, Scarta e continua, Annulla. save() restituisce true se ha salvato.
+ * Salva e continua, Scarta e continua, Annulla. save() restituisce true se ha salvato, anche in una promessa.
  * Con stay compare da sola, mentre si sta scrivendo (si è finito di leggere un file): si chiude solo con i suoi pulsanti,
  * e nessuno è già scelto, perché uno Spazio o un Invio battuto in quel momento deciderebbe. Se non si continua, comunque
  * si sia chiusa, si chiama stay.
@@ -1133,7 +1133,7 @@ export function draftDialog(message, save, discard, next, stay = null) {
         h('button', { class: 'btn btn-secondary', type: 'button', id: 'hsDraftDiscard', onclick: () => { decided(); discard(); hooks.refresh(); next(); } }, uiText('Scarta e continua')),
         go)));
   dlg.undecided = stay;
-  go.addEventListener('click', () => { decided(); if (save()) next(); else if (stay) stay(); });
+  go.addEventListener('click', async () => { decided(); if (await save()) next(); else if (stay) stay(); });
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); if (!stay) closeDraftDialog(); } });
   document.getElementById('app').append(dlg);
   (stay ? dlg.querySelector('.modal-content') : go).focus();

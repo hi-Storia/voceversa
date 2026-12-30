@@ -96,7 +96,7 @@ export function deviceRow() {
 }
 export function deviceNews() {
   return h('div', { class: 'hs-dev-news' }, h('span', { id: 'hsDevNews', role: 'status' }, news),
-    h('button', { class: 'btn btn-secondary btn-sm', id: 'hsDevNewsOk', type: 'button', hidden: !news, onclick: () => { if (keyboardAt()) $('#hsRecBtn').focus({ preventScroll: true }); settleDevices(); paint(); } }, uiText('Va bene')));
+    h('button', { class: 'btn btn-secondary btn-sm', id: 'hsDevNewsOk', type: 'button', hidden: !news, onclick: () => { if (keyboardAt()) $('#hsRecConsole .hs-rec-btn').focus({ preventScroll: true }); settleDevices(); paint(); } }, uiText('Va bene')));
 }
 // Mentre si preme su un nome o su una risposta non si ridisegna: il clic cadrebbe nel vuoto. Si aggiorna appena lo si lascia.
 let pressed = false, late = false;
@@ -265,7 +265,7 @@ function heardWell() {
   const at = keyboardAt();
   endTest();
   setStatus(uiText('Tutto a posto: puoi registrare.'), 'ok');
-  if (at) $('#hsRecBtn').focus({ preventScroll: true });
+  if (at) $('#hsRecConsole .hs-rec-btn').focus({ preventScroll: true });
 }
 function heardNothing() { if (A.canChooseOutput()) openMenu('out'); else phase(test, 'search'); }
 function otherMic() {

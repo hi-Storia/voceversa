@@ -26,6 +26,31 @@ export function toneFile(name, freq, seconds) {
   return p;
 }
 
+/**
+ * Una lettura finta: ogni frase è una nota diversa, così si sente quale c'è, e dove. parts: [Hz, secondi] per una frase, un numero per
+ * una pausa di tanti secondi. gain: quanto forte, in ognuno dei canali.
+ */
+export function reading(parts, { rate = 22050, gain = [0.4] } = {}) {
+  const secs = parts.map(p => (Array.isArray(p) ? p[1] : p)), n = Math.round(secs.reduce((s, t) => s + t, 0) * rate), fade = 0.01 * rate, x = new Float32Array(n);
+  let at = 0;
+  parts.forEach((p, k) => {
+    const len = Math.round(secs[k] * rate);
+    if (Array.isArray(p)) for (let i = 0; i < len; i++) x[at + i] = Math.sin(2 * Math.PI * p[0] * i / rate) * Math.min(1, i / fade, (len - 1 - i) / fade);
+    at += len;
+  });
+  return { rate, channels: gain.map(g => x.map(v => v * g)) };
+}
+/** Un WAV PCM 16 bit, con quanti canali si vuole. */
+export function wavFile({ rate, channels }) {
+  const c = channels.length, n = channels[0].length, b = Buffer.alloc(44 + n * c * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * c * 2, 4); b.write('WAVE', 8);
+  b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(c, 22);
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * c * 2, 28); b.writeUInt16LE(c * 2, 32); b.writeUInt16LE(16, 34);
+  b.write('data', 36); b.writeUInt32LE(n * c * 2, 40);
+  for (let i = 0; i < n; i++) for (let k = 0; k < c; k++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, channels[k][i])) * 32767), 44 + (i * c + k) * 2);
+  return b;
+}
+
 /** Legge un WAV PCM 16 bit: intestazione e campioni (canale sinistro). */
 export function readWav(buf) {
   if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') throw new Error('non è un WAV');

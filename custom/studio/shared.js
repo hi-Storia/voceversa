@@ -45,6 +45,7 @@ export const S = {
   // registrazione
   selected: null,
   recorder: null,
+  retake: null,          // la frase di una take che si sta rifacendo (retake.js)
   monitor: null,
   // ascolto
   player: null,

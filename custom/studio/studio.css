@@ -715,6 +715,18 @@ button.hs-cue-body:focus-visible { outline: 2px solid var(--hs-petrol); outline-
 .hs-sc-hi.hs-sc-note, .hs-sc-hi.hs-sc-emph { background: rgba(139, 111, 192, .14); border-radius: 3px; }
 .hs-sc-mnote.hs-sc-hi { box-shadow: 0 0 0 2px #8B6FC0; }
 .hs-sc-ref.hs-sc-hi { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 3.5px #8B6FC0; }
+/* Una frase che si può rifare (retake.js): quella scelta, o quella che si sta ascoltando, ha un fondo. Intorno alle parole lo allargano
+   delle ombre, che non occupano spazio: con quello interno Firefox andrebbe a capo prima, e il copione si sposterebbe. */
+.hs-sc-s { --hs-lit: transparent; --hs-edge: var(--hs-lit); border-radius: 4px; background: var(--hs-lit); -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  box-shadow: -.08em 0 0 .06em var(--hs-lit), .08em 0 0 .06em var(--hs-lit), -.08em 0 0 calc(.06em + 1.5px) var(--hs-edge), .08em 0 0 calc(.06em + 1.5px) var(--hs-edge); }
+.hs-sc-can .hs-sc-s { cursor: pointer; }
+@media (hover: hover) { .hs-sc-can .hs-sc-s:not(.hs-sc-heard, .hs-sc-picked):hover { --hs-lit: #EFF4F6; } }
+.hs-sc-s.hs-sc-heard, .hs-sc-s.hs-sc-picked { --hs-lit: #D5E7EE; }
+.hs-sc-s.hs-sc-picked { --hs-edge: var(--hs-petrol); }
+/* Mentre la si rilegge si vede solo lei: il resto arretra. */
+.hs-redoing .hs-script p, .hs-redoing .hs-sc-emph { color: #7E939C; }
+.hs-redoing .hs-sc-picked, .hs-redoing .hs-sc-picked .hs-sc-emph { color: var(--hs-ink); }
+.hs-redoing .hs-sc-s.hs-sc-picked { --hs-lit: #FFE3DD; --hs-edge: #B3261E; }
 /* Regia sonora sotto il brano: stesso marcatore, descrizione completa. */
 .hs-regia { margin-top: 16px; padding-top: 12px; border-top: 1px dashed rgba(30, 96, 120, .25); }
 .hs-regia h4 { margin: 0 0 6px; font: 800 11px/1.2 var(--hs-font); letter-spacing: .1em; text-transform: uppercase; color: #8A5A08; }
@@ -906,6 +918,27 @@ span.hs-mmark { pointer-events: none; cursor: default; }
 }
 .hs-rec-tools + .hs-meter-wrap, .testing .hs-rec-tools, .hs-rec-console:has(#hsMicMenu[open]) .hs-rec-tools { display: none; }
 .testing .hs-rec-tools + .hs-meter-wrap, .hs-rec-console:has(#hsMicMenu[open]) .hs-rec-tools + .hs-meter-wrap { display: flex; }
+/* La frase scelta: qual è, l'inizio e la fine; dopo averla riletta, le prove fra cui decidere. */
+.hs-sent { gap: 6px 14px; }
+.hs-sent:has(.hs-rec-opt) { flex-wrap: wrap; gap: 6px 8px; }
+.hs-sent-what { flex: none; margin: 0; font: 600 12.5px/1.25 var(--hs-font); color: var(--hs-muted); white-space: nowrap; }
+.hs-sent-what b { color: var(--hs-ink); }
+.hs-sent-step { flex: none; display: inline-flex; align-items: center; height: 32px; border: 1px solid rgba(30, 96, 120, .28); border-radius: 999px; font: 700 12.5px/1 var(--hs-font); color: var(--hs-ink); }
+.hs-sent-step button { width: 32px; height: 30px; padding: 0 0 2px; border: 0; border-radius: 999px; background: none; color: var(--hs-petrol); font: 800 18px/1 var(--hs-font); cursor: pointer; }
+.hs-sent-step button:hover:enabled { background: rgba(30, 96, 120, .07); }
+.hs-sent-step button:focus-visible { outline: 2px solid var(--hs-petrol); outline-offset: -1px; }
+.hs-sent-step button:disabled { opacity: .35; cursor: default; }
+@container (max-width: 440px) { .hs-sent-more { display: none; } .hs-sent-step button { width: 26px; } .hs-sent { gap: 6px 8px; } }
+@container (max-width: 300px) { .hs-sent-of { display: none; } .hs-sent-step button { width: 24px; } }
+/* Con meno spazio si rinuncia ai segni dei tasti, poi al nome della frase (nel copione è accesa) e a quello del brano (è scritto sopra il
+   copione): la barra resta di una riga, e non cresce. */
+@container hs-row (max-width: 735px) { .hs-sent-keep .hs-kbd, .hs-sent-retry .hs-kbd { display: none; } .hs-sent:has(.hs-rec-opt) { min-width: 192px; } }
+@container hs-row (min-width: 520px) and (max-width: 588px) { .hs-rec-console:has(.hs-sent) .hs-console-where { display: none; } }
+@container (max-width: 320px) { .hs-sent:has(.hs-rec-opt) .hs-sent-what { display: none; } }
+@container hs-msgs (max-width: 715px) { .hs-if-room, .hs-console-msgs:has(#hsSentBack) .hs-kbd { display: none; } }
+.hs-rec-btn:disabled { opacity: .55; cursor: default; }
+.hs-sent-keep .hsw-icon { width: 18px; height: 18px; stroke-width: 2.6; }
+.hs-sent-retry { height: 34px; }
 .hs-rec-console .hs-timer { min-width: 56px; text-align: right; }
 .hs-console-where { font: 600 12.5px/1 var(--hs-font); color: var(--hs-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .hs-console-where b { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 999px; background: var(--hs-petrol); color: #FFFFFF; font: 900 12px/1 var(--hs-font); margin-right: 2px; }
@@ -943,7 +976,7 @@ span.hs-mmark { pointer-events: none; cursor: default; }
 .hs-dev-news > [hidden] { display: none; }
 .hs-dev-ask { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .hs-dev-ask:empty { display: none; }
-.hs-console-msgs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; }
+.hs-console-msgs { container: hs-msgs / inline-size; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; }
 /* Durante la prova della voce la riga dei messaggi è sua: domanda e risposte, vicine. */
 .testing .hs-console-msgs > :not(.hs-status, .hs-dev-ask, .hs-rec-session) { display: none; }
 .hs-rec-console.testing .hs-console-msgs .hs-status { flex: 0 1 auto; font-weight: 650; }
@@ -951,6 +984,12 @@ span.hs-mmark { pointer-events: none; cursor: default; }
 .hs-console-msgs:not(:has(button, .hs-rec-session)) { margin-top: 0; }
 .hs-console-msgs .btn-sm { height: 30px; font-size: 12.5px; }
 .hs-console-msgs .hs-status { flex: 1 1 260px; margin: 2px; min-height: 18px; }
+/* Che cosa si può fare con una frase: lo si legge quando non c'è altro da dire. Mentre si ascolta prende il posto dei messaggi, ma non degli avvisi. */
+.hs-console-msgs > [hidden] { display: none; }
+.hs-sent-hint { flex: 1 1 260px; margin: 2px; min-height: 18px; font: 500 13px/1.4 var(--hs-font); color: var(--hs-muted); }
+.hs-sent-hint:empty, .hs-status:not(:empty) + .hs-sent-hint, .hs-following .hs-status:not(.warn, .error), .hs-following #hsNextTodo { display: none; }
+.hs-following .hs-status:not(.warn, .error) + .hs-sent-hint { display: block; }
+.hs-console-msgs .hs-status:empty:has(+ .hs-sent-hint:not(:empty)) { flex: 0 0 0; margin: 0 -10px 0 0; }
 .hs-rec-note { margin: 2px; font: 600 12.5px/1.35 var(--hs-font); color: #8A5300; }
 .hs-rec-note:empty { display: none; }
 .hs-rec-session { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 2px 2px 2px; font: 600 12.5px/1.35 var(--hs-font); color: var(--hs-muted); }

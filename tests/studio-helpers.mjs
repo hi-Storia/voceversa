@@ -1,6 +1,6 @@
 // Utilità comuni ai test di Hi-Storia Studio.
 import { expect } from '@playwright/test';
-import { toneWav } from './audio-fixtures.mjs';
+import { toneWav, reading, wavFile } from './audio-fixtures.mjs';
 import { projectLoaded } from './helpers.mjs';
 
 /** Studio è sempre disponibile: si aspetta solo che sia pronto. */
@@ -47,6 +47,28 @@ export async function view(page, v) {
 export async function importVoice(page, n, freq, seconds, name = `voce-${n}.wav`) {
   await page.locator('.hs-rec-item').nth(n).click();
   await page.locator('#hsImportAudio').setInputFiles({ name, mimeType: 'audio/wav', buffer: toneWav(freq, seconds) });
+  await expect(page.locator('#hsRecStatus')).toContainText('Take salvata');
+}
+
+/** Nel foglio (Scrittura) seleziona da «from» alla fine di «to», e ci scrive sopra, un tasto per volta. */
+export async function retype(page, from, to, words) {
+  await page.evaluate(([a, b]) => {
+    const ed = document.querySelector('.paper-editor-input'), w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT), at = [];
+    while (w.nextNode() && at.length < 2) { const n = w.currentNode, i = at.length ? -1 : n.data.indexOf(a); if (i >= 0) at.push([n, i]); const j = at.length ? n.data.indexOf(b) : -1; if (j >= 0) at.push([n, j + b.length]); }
+    ed.focus();
+    getSelection().setBaseAndExtent(...at[0], ...at[1]);
+  }, [from, to]);
+  if (words) await page.keyboard.type(words); else await page.keyboard.press('Delete');
+}
+
+/** Il brano A dell'esempio semplice «letto»: quattro frasi, una nota per ognuna, con le proporzioni che hanno nel testo. */
+export const READING = [0.3, [300, 0.6], 0.5, [400, 3], 0.5, [500, 1.2], 0.5, [600, 1.1], 0.4];
+/** Importa una lettura finta (vedi reading) come take del brano n. */
+export async function importReading(page, parts = READING, { n = 0, name = 'lettura.wav', ...how } = {}) {
+  await page.locator('.hs-rec-item').nth(n).click();
+  const had = await page.locator('.hs-take').count();
+  await page.locator('#hsImportAudio').setInputFiles({ name, mimeType: 'audio/wav', buffer: wavFile(reading(parts, how)) });
+  await expect(page.locator('.hs-take')).toHaveCount(had + 1);
   await expect(page.locator('#hsRecStatus')).toContainText('Take salvata');
 }
 

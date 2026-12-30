@@ -11,6 +11,7 @@ import { S, HSW, core, $, h, esc, sicon, fmtTime, M, store, A, hooks, persist, f
 import { renderScore, drawMargin, clearMargin, redrawMargin, followCaret, noticeNewOrphans, cueSummary, orphansWithMaterials, undoKey, closeScoreDialogs } from './score.js';
 import { renderNotes, drawNotes, followNotes, asideTabs, initAside, guardDrafts, hasDrafts, askUnsaved, setAsideTab } from './notes.js';
 import { renderRecord, stopRecording, stopTakeAudio, importTakeFile, buildScript, chooseTake } from './record.js';
+import { leaveSentence } from './retake.js';
 import { stopMonitor, startDevices } from './devices.js';
 import { renderMix, onMontageKey, resetMontageHistory, zoomFit } from './montage.js';
 import { openExportDialog, closeExportDialog, openCredits, notReady } from './export.js';
@@ -37,10 +38,11 @@ async function loadCatalog() {
   }
 }
 
-/** Libera microfono, ascolti e anteprime (cambio di documento o di ambiente). */
-async function releaseAudio({ keepRecording = false } = {}) {
+/** Libera microfono, ascolti e anteprime (cambio di documento o di ambiente). staying: si resta dove si è, e la frase scelta anche. */
+async function releaseAudio({ keepRecording = false, staying = false } = {}) {
   // La registrazione viene chiusa subito e salvata in background nel suo progetto.
   if (S.recorder && !keepRecording) stopRecording().catch(e => core.notify('error', uiText('Registrazione non salvata: ') + e.message));
+  if (!staying) leaveSentence();
   stopMonitor();
   stopTakeAudio();
   stopPlayback();
@@ -261,7 +263,7 @@ async function setView(v) {
   if (S.recorder) { core.notify('warning', uiText('Interrompi prima la registrazione')); return; }
   // Una modifica non salvata della Partitura: prima si decide (salvare o scartare).
   if (v !== S.view && hasDrafts()) { const name = { registrazione: uiText('Registrazione'), montaggio: uiText('Montaggio'), scrittura: uiText('Scrittura') }[v]; return guardDrafts(() => setView(v), uiText`passare a ${name}`); }
-  await releaseAudio();
+  await releaseAudio({ staying: v === S.view });
   if (v !== 'scrittura') S.splitting = null; // la scelta del punto di divisione si fa sul foglio
   S.view = v;
   document.body.dataset.hsStudioView = v;
@@ -443,7 +445,7 @@ async function exportProjectFile() {
   if (n || draft || live) {
     const box = diaryBox();
     const text = [h('p', {}, uiText('Il file contiene testo, partitura, registrazioni, suoni e montaggio di questo documento.')), n && diaryRow(box, n),
-      live && leftOut(uiText('C’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».')),
+      live && leftOut(S.recorder.redo ? uiText('Stai rileggendo una frase: nel file la voce resta com’era. Per includerla scegli «Annulla», poi «Ferma e riascolta» e «Tieni».') : uiText('C’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».')),
       draft && leftOut(uiText('Nel diario c’è una bozza non ancora salvata: non entra nel file. Per includerla scegli «Annulla» e salvala nel diario.'))].filter(Boolean);
     if (!await ask({ title: uiText('Esporta il progetto'), text, ok: uiText('Esporta') })) return;
     diary = !!n && box.checked;
@@ -501,7 +503,7 @@ async function exportCollectionFile() {
     pages = chosen.reduce((sum, d) => sum + diaryCount(projects.get(d.id)), 0);
     const drafts = chosen.filter(d => diaryUnsaved(d.id)).map(named), live = chosen.find(d => d.id === recordingIn());
     about.replaceChildren(...[pages && diaryRow(box, pages),
-      live && leftOut(uiText`In ${named(live)} c’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».`),
+      live && leftOut(S.recorder.redo ? uiText`In ${named(live)} stai rileggendo una frase: nel file la voce resta com’era. Per includerla scegli «Annulla», poi «Ferma e riascolta» e «Tieni».` : uiText`In ${named(live)} c’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».`),
       drafts.length && leftOut(uiText`Bozze del diario non ancora salvate, che non entrano nel file: ${drafts.join(', ')}. Per includerle scegli «Annulla» e salvale nel diario.`)].filter(Boolean));
   };
   const name = h('input', { type: 'text', id: 'hsCollTitle', class: 'hs-input', value: uiText`Raccolta del ${today()}`, 'aria-label': uiText('Titolo della raccolta') });

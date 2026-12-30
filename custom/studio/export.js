@@ -14,6 +14,7 @@ import { S, $, h, core, sicon, icon, fmtTime, fmtDb, M, A, compose, loadBuffers,
 import { measure } from './loudness.js';
 import { NATURE, licenseText, missingInfo, PROVENANCE, openLibrary } from './library.js';
 import { ensureNormalization, measureBuffer, fmtLufs, fmtTp } from './post.js';
+import { undecidedTries } from './retake.js';
 
 export const PROFILES = {
   master: { label: uiText('WAV master'), detail: uiText('PCM 16 bit · 44,1 kHz · stereo — qualità piena, per archiviare e rielaborare'), ext: 'wav' },
@@ -211,12 +212,13 @@ function materialsNotice(tl) {
       lostClips.length ? h('li', {}, uiText`${lostClips.length === 1 ? uiText('1 suono aggiunto a mano') : lostClips.length + uiText(' suoni aggiunti a mano')} senza materiale (da un archivio di allora, non si sentiranno; si recuperano dalla scheda Composizione): ${list(lostClips, f => `«${f.label || f.missingSound}»`)}.`) : null));
 }
 
-/** La voce che si sta registrando non è nel file. Se il brano ne ha già una nel file c'è quella, e la nuova andrà anche scelta. */
+/** La voce che si sta registrando, o una frase riletta e non ancora tenuta, non è nel file. Se il brano ne ha già una nel file c'è quella, e la nuova andrà anche scelta. */
 function recordingNotice() {
-  const rec = S.recorder;
-  if (!rec || rec.project.docId !== S.project.docId) return null;
-  return h('p', { class: 'hs-status warn', id: 'hsExpLive' }, M.selectedTake(S.project, rec.brano)
-    ? uiText('C’è una registrazione in corso: non entra nel file, che usa la voce già scelta per quel brano. Per includerla scegli «Annulla», poi «Ferma e salva» e «Usa l’ultima».')
+  const rec = S.recorder && S.recorder.project.docId === S.project.docId && S.recorder;
+  if (!rec && !undecidedTries()) return null;
+  return h('p', { class: 'hs-status warn', id: 'hsExpLive' }, !rec ? uiText('Una frase rifatta non è ancora salvata: nel file la voce resta com’era. Per includerla scegli «Annulla», poi «Tieni».')
+    : rec.redo ? uiText('Stai rileggendo una frase: nel file la voce resta com’era. Per includerla scegli «Annulla», poi «Ferma e riascolta» e «Tieni».')
+    : M.selectedTake(S.project, rec.brano) ? uiText('C’è una registrazione in corso: non entra nel file, che usa la voce già scelta per quel brano. Per includerla scegli «Annulla», poi «Ferma e salva» e «Usa l’ultima».')
     : uiText('C’è una registrazione in corso: non entra nel file. Per includerla scegli «Annulla», poi «Ferma e salva».'));
 }
 

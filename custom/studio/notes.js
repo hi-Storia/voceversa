@@ -24,6 +24,7 @@ import { uiText } from './i18n.js';
 
 import { S, $, h, core, icon, M, resolve, hooks, unread, unreadBox } from './shared.js';
 import { excerpt, plural, revealText, selection, operate, setAnchor, undoStrip, draftDialog, guardDraft, formDirty, wordAt, rangeRects, leaveForm } from './score.js';
+import { guardSentence, rereading, undecidedTries } from './retake.js';
 
 const STATUS = M.NOTE_STATUS;
 const hasWord = t => /[\p{L}\p{N}]/u.test(t || '');
@@ -380,9 +381,9 @@ export function guardNoteDraft(next, what = uiText('continuare'), stay = null) {
   draftDialog(uiText`C'è un appunto non salvato${ref ? uiText` su «${excerpt(ref, 40)}»` : ''}. Prima di ${what}, vuoi salvarlo o scartarlo?`,
     commitNote, () => { S.editingNote = null; noteGuard = null; }, next, stay);
 }
-/** Tutte le modifiche in corso (indicazione e appunto), una decisione alla volta. stay: vedi draftDialog. */
-export function guardDrafts(next, what, stay) { guardDraft(() => guardNoteDraft(next, what, stay), what, stay); }
-export const hasDrafts = () => !!(S.editingCue || S.editingNote);
+/** Tutte le modifiche in corso (una frase riletta, un'indicazione, un appunto), una decisione alla volta. stay: vedi draftDialog. */
+export function guardDrafts(next, what, stay) { guardSentence(() => guardDraft(() => guardNoteDraft(next, what, stay), what, stay), what, stay); }
+export const hasDrafts = () => !!(S.editingCue || S.editingNote) || rereading();
 /**
  * Prima di esportare: ciò che non è salvato resterebbe fuori dal file. Si chiede solo di ciò che è cambiato, una cosa alla
  * volta, e next ricomincia l'esportazione. Un modulo ancora senza modifiche resta aperto: ci si può continuare a scrivere.
@@ -391,6 +392,7 @@ export const hasDrafts = () => !!(S.editingCue || S.editingNote);
 export function askUnsaved(next, what) {
   if (formDirty()) guardDraft(next, what);
   else if (noteDirty()) guardNoteDraft(next, what);
+  else if (undecidedTries() && !S.recorder) guardSentence(next, what); // di ciò che si sta registrando lo dice la finestra
   else return false;
   return true;
 }

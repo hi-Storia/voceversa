@@ -43,6 +43,8 @@ import { uiText } from './i18n.js';
 //    Gli appunti appartengono al documento, non ai brani: esistono anche
 //    senza Partitura. Una versione precedente che apre il progetto li ignora
 //    e li conserva (i campi sconosciuti restano), perciò il formato non cambia.
+//    Una take nata rifacendo una frase di un'altra (stesso formato 4, campi aggiunti): take.redone = [{ from, at, was, now, sentences }]
+//    (vedi between) e, nelle modifiche di montaggio, env.take (vedi followTake). Una versione precedente li ignora: la take è un file intero.
 //    Diario (stesso formato 4, campo aggiunto): project.diary (vedi diary.js).
 //    Le versioni che ignorano manifest.diary conservano solo i testi;
 //    se riesporta il progetto, però, immagini e note a voce non viaggiano.
@@ -414,6 +416,45 @@ export const takesOf = (project, branoId) => project.takes.filter(t => t.brano =
 export function selectedTake(project, branoId) {
   const id = project.selectedTakes[branoId];
   return project.takes.find(t => t.id === id && t.brano === branoId) || null;
+}
+
+// ------------------------------------------------------------------ take con una parte rifatta
+/**
+ * Una take nata rifacendo una parte di un'altra (retake.js) ricorda da quale, e dove: redone = [{ from, at, was, now, sentences }], in
+ * secondi dall'inizio della registrazione. Fino a «at» le due sono uguali; ciò che nella prima viene dopo «was» nella nuova viene dopo
+ * «now». sentences: quali frasi del brano erano, [prima, ultima], contando da 1; serve solo a dirlo.
+ * Dopo il suo passo ci sono quelli della take da cui viene: così la parentela resta anche se una di mezzo si elimina.
+ * between: dai tempi di una take a quelli di un'altra con la stessa origine: t → [t, se cade in una parte rifatta]. Null se non sono parenti.
+ */
+function between(from, to) {
+  const line = t => [t.id, ...(t.redone || []).map(r => r.from)], up = line(from), down = line(to), root = up.findIndex(id => down.includes(id));
+  if (root < 0 || from.id === to.id) return null;
+  const steps = [...(from.redone || []).slice(0, root).map(r => [r.at, r.now, r.was]), ...(to.redone || []).slice(0, down.indexOf(up[root])).reverse().map(r => [r.at, r.was, r.now])];
+  return t => steps.reduce(([x, inside], [at, end, then]) => [x <= at ? x : x >= end ? x + then - end : at + (x - at) * (then - at) / (end - at), inside || (x > at && x < end)], [t, false]);
+}
+/**
+ * La take in uso di un brano cambia, da from a to. Se una viene dall'altra, le modifiche di montaggio fatte sulla prima (i tagli della
+ * voce, gli effetti sincronizzati, il volume nel tempo) valgono anche per la seconda, con i tempi spostati, e tornando indietro tornano
+ * com'erano. Dentro la parte rifatta no: un effetto va sincronizzato di nuovo, a orecchio, e la curva resta segnalata «da rivedere»
+ * (env.take dice allora di quale take sono i suoi tempi). Fra take senza parentela non cambia nulla.
+ */
+export function followTake(project, branoId, from, to) {
+  const at = from && to && between(from, to), { edits } = project;
+  if (!at) return;
+  const near = (x, y) => (Math.abs(x - y) < 1e-4 ? x : +y.toFixed(4)), change = (id, more) => { edits[id] = { ...edits[id], ...more }; };
+  const id = 'v-' + branoId, e = edits[id], env = e && e.env, own = 'audio:' + from.audio;
+  if (e && e.take === from.id) change(id, { take: to.id, ...(e.trimIn ? { trimIn: near(+e.trimIn, at(+e.trimIn)[0]) } : {}), ...(e.trimOut ? { trimOut: near(+e.trimOut, to.duration - at(from.duration - e.trimOut)[0]) } : {}) });
+  if (env && env.points && (env.take ? env.take === from.id : env.src === own)) {
+    const { take, ...rest } = env, moved = env.points.map(p => [p, ...at(p.t)]);
+    const free = env.src === own && !moved.some(([, , inside]) => inside);
+    change(id, { env: { ...rest, points: moved.map(([p, t]) => ({ ...p, t: Math.max(0, +t.toFixed(3)) })), ...(free ? { src: 'audio:' + to.audio } : env.src === 'audio:' + to.audio ? {} : { take: to.id }) } });
+  }
+  for (const c of project.cues) {
+    const s = c.brano === branoId && (edits['c-' + c.id] || {}).sync;
+    if (!s || s.take !== from.id) continue;
+    const [t, inside] = at(+s.t || 0);
+    if (!inside) change('c-' + c.id, { sync: { ...s, take: to.id, t: near(+s.t || 0, t) } });
+  }
 }
 
 /**
