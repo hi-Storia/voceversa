@@ -3,7 +3,7 @@
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { openApp, track, download, newDoc, selectDocByTitle } from './helpers.mjs';
-import { openDemo, view, openScore, studioReady, importVoice, demoWithVoices, exportMenu, exportAudio, studioState, idbCount, timeline } from './studio-helpers.mjs';
+import { openDemo, view, openScore, studioReady, importVoice, demoWithVoices, exportMenu, exportAudio, studioState, idbCount, timeline, takeRow, takeItem } from './studio-helpers.mjs';
 import { torre, addNote } from './appunti-doc.mjs';
 import { dragSelect } from './cupolotta.mjs';
 
@@ -188,7 +188,7 @@ test('take allegate: una copia con le onde, che resta quando la take viene elimi
   await page.keyboard.press('r');
   expect(await page.evaluate(() => !!window.HSW.studioApi.state.recorder)).toBe(false);
   // Eliminare la take: la conferma dice che è citata, la traccia resta intera.
-  await page.locator(`.hs-take[data-take="${a.facts.takes[1].id}"] button[title="Elimina la take"]`).click();
+  await (await takeItem(page.locator(`.hs-take[data-take="${a.facts.takes[1].id}"]`), 'Delete')).click();
   await expect(page.locator('#confirmMessage')).toContainText('È citata nel diario');
   await page.locator('#confirmOk').click();
   await expect(page.locator('.hs-take')).toHaveCount(2);
@@ -207,7 +207,7 @@ test('take eliminata mentre la sua copia è nella bozza: scegliendone un’altra
   const kept = page.locator('.hs-dy-composer .hs-dy-take-name');
   await expect(kept).toHaveText([/prima/, /terza/]);
   await page.locator('#hsDyClose').click();
-  await page.locator('.hs-take').first().getByRole('button', { name: 'Elimina la take' }).click();
+  await (await takeItem(takeRow(page, 'prima'), 'Delete')).click();
   await page.locator('#confirmOk').click();
   await expect(page.locator('.hs-take')).toHaveCount(2);
   await page.locator('#hsDiaryBtn').click();

@@ -3,7 +3,7 @@
 // libero; gli inviti compaiono nel loro momento e si possono ignorare per sempre.
 import { test, expect } from '@playwright/test';
 import { openApp, track, openSettings, press, projectLoaded } from './helpers.mjs';
-import { openDemo, view, importVoice, studioState, timeline } from './studio-helpers.mjs';
+import { openDemo, view, importVoice, studioState, timeline, takeRow, takeItem } from './studio-helpers.mjs';
 import { torre, addNote, openNotes } from './appunti-doc.mjs';
 import { dragSelect } from './cupolotta.mjs';
 
@@ -199,7 +199,7 @@ test('confronto con una take eliminata dopo: resta come ricordo, ma non si può 
   await page.locator('[data-diary=take]').click();
   await step(page, 'scelta').locator('button', { hasText: 'prima' }).click();
   await page.locator('#hsDyClose').click();
-  await page.locator('.hs-take').first().getByRole('button', { name: 'Elimina la take' }).click();
+  await (await takeItem(takeRow(page, 'prima'), 'Delete')).click();
   await page.locator('#confirmOk').click();
   await expect(page.locator('.hs-take')).toHaveCount(1);
   await page.locator('#hsDiaryBtn').click();
@@ -241,7 +241,7 @@ test('confronto con una delle due take eliminata: se ne può aggiungere un’alt
   await expect(names).toHaveText([/prima/, /terza/]); // quella in uso e la più recente
   await step(page, 'scelta').locator('button', { hasText: 'prima' }).click();
   await page.locator('#hsDyClose').click();
-  await page.locator('.hs-take').first().getByRole('button', { name: 'Elimina la take' }).click();
+  await (await takeItem(takeRow(page, 'prima'), 'Delete')).click();
   await page.locator('#confirmOk').click();
   await expect(page.locator('.hs-take')).toHaveCount(2);
   await page.locator('#hsDiaryBtn').click();
@@ -384,7 +384,7 @@ test('tutte le voci: l’invito arriva con l’ultima, «Non ora» vale per semp
   await expect(page.locator('html.hs-studio-ready')).toBeAttached();
   await view(page, 'registrazione');
   await page.locator('.hs-rec-item').nth(2).click();
-  await page.locator('.hs-take button[title="Elimina la take"]').click();
+  await (await takeItem(page.locator('.hs-take'), 'Delete')).click();
   await page.locator('#confirmOk').click();
   await expect(page.locator('.hs-take')).toHaveCount(0);
   await importVoice(page, 2, 600, 1);

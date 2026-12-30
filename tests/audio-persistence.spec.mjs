@@ -5,7 +5,7 @@
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { openApp, newDoc, download } from './helpers.mjs';
-import { openDemo, demoWithVoices, importVoice, view, timeline, exportAudio, exportMenu, studioState } from './studio-helpers.mjs';
+import { openDemo, demoWithVoices, importVoice, view, timeline, exportAudio, exportMenu, studioState, takeItem } from './studio-helpers.mjs';
 import { toneWav, readWav, toneLevel } from './audio-fixtures.mjs';
 
 /** Tutto ciò che c'è in un archivio del browser ('audio' o 'projects'), senza i contenuti dei file. */
@@ -190,7 +190,7 @@ test('cancellazione non riuscita sul momento: si completa alla riapertura, anche
     };
   });
   await page.locator('.hs-rec-item').first().click();
-  await page.locator('.hs-take button[aria-label^="Elimina la take"]').click();
+  await (await takeItem(page.locator('.hs-take'), 'Delete')).click();
   await page.locator('#confirmOk').click();
   await expect(page.locator('#hsRecStatus')).toContainText('Eliminazione non riuscita');
   await view(page, 'scrittura');

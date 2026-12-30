@@ -9,7 +9,7 @@ import { uiText } from './i18n.js';
 
 import { S, $, h, esc, core, A, sicon, inFront, keyboardAt, stopPlayback, hooks } from './shared.js';
 import { dropdown, closeMenus, place } from './menu.js';
-import { recPrefs, savePrefs, renderRecord, setStatus, note, micError, inputSummary, showLevel, resetLevels, clearLevel, stopTakeAudio } from './record.js';
+import { recPrefs, savePrefs, setStatus, note, micError, inputSummary, showLevel, resetLevels, clearLevel, stopTakeAudio } from './record.js';
 import { FLOOR } from './levels.js';
 
 const KINDS = {
@@ -79,7 +79,7 @@ function head(kind) {
   const { icon, label } = KINDS[kind], name = inUse(kind), known = S.devices && S.devices[kind];
   const ask = kind === 'mic' && !name && known && !S.recorder;
   const text = name || (kind === 'out' ? uiText('Uscita del computer') : !ask ? '…' : known.some ? uiText('Attiva il microfono') : uiText('Nessun microfono'));
-  return sicon(icon) + (ask ? '' : `<span class="hs-dev-kind">${label}</span>`) + `<b>${esc(text)}</b>` + (S.recorder ? '' : sicon('chevronDown'));
+  return sicon(icon) + `<span class="hs-dev-name">${ask ? '' : `<span class="hs-dev-kind">${label}</span>`}<b>${esc(text)}</b></span>` + (S.recorder ? '' : sicon('chevronDown'));
 }
 function menu(kind) {
   const d = dropdown({ id: KINDS[kind].menu, cls: 'hs-dev', title: inUse(kind), html: head(kind) }, ...panel(kind));
@@ -277,9 +277,7 @@ async function tryVoice() {
   if (running()) { endTest(); return; }
   if (S.recorder || S.recStarting) return;
   if (hooks.diaryBusy()) { note(uiText('È in corso una nota a voce nel diario: fermala, poi prova la voce.')); return; }
-  const take = S.takeAudio, at = keyboardAt();
   hooks.diaryQuiet(); stopMonitor(); stopPlayback(); stopTakeAudio();
-  if (take) { renderRecord(); if (at) $('#hsTryVoice').focus({ preventScroll: true }); } // la take che si ascoltava si è fermata
   resetLevels();
   const mine = test = { peak: 0 };
   phase(mine, 'open');

@@ -8,7 +8,7 @@
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { openApp, newDoc, setContent, projectLoaded, selectDocByTitle, deleteDoc, deleteAll, download, recordNotices, notices } from './helpers.mjs';
-import { openDemo, openScore, openBrano, view, importVoice, exportMenu, studioState, withoutDoc } from './studio-helpers.mjs';
+import { openDemo, openScore, openBrano, view, importVoice, exportMenu, studioState, withoutDoc, takeItem, renameTake } from './studio-helpers.mjs';
 import { clickAfter, dragSelect } from './cupolotta.mjs';
 import { toneWav } from './audio-fixtures.mjs';
 import { gates, hold, release, held } from './gates.mjs';
@@ -170,8 +170,7 @@ test('restano tutte: un brano eliminato, un appunto, il nome di una take, un vol
   await page.locator('#hsNotes button', { hasText: 'Salva' }).first().click();
   await expect(page.locator('.hs-note[data-note]')).toHaveCount(1);
   await view(page, 'registrazione');
-  await page.locator('.hs-take-name').fill('Quella buona');
-  await page.locator('.hs-take-name').press('Tab');
+  await renameTake(page.locator('.hs-take'), 'Quella buona', 'Tab');
   await view(page, 'montaggio');
   const volume = page.locator('.hs-track-label[data-track=ambienti] input[type=range]');
   await volume.fill('0.5');
@@ -336,7 +335,7 @@ test('nello stesso documento si salva altro, che porta con sé la modifica: non 
     ['una take', async () => { await view(page, 'registrazione'); await bring(page, 'Voce'); }, { takes: ['Voce'], diary: [] }],
     ['l’eliminazione di una take', async () => {
       await view(page, 'registrazione');
-      await page.locator('.hs-take button[aria-label^="Elimina la take"]').click();
+      await (await takeItem(page.locator('.hs-take'), 'Delete')).click();
       await page.locator('#confirmOk').click();
     }, { takes: [], diary: [] }],
     ['una traccia del Diario', () => trace(page, 'La piazza vuota.'), { takes: [], diary: ['La piazza vuota.'] }]

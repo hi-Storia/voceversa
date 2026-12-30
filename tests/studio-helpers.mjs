@@ -162,6 +162,24 @@ export async function menuItem(page, id) {
   return el;
 }
 
+/** La riga di una take in Registrazione, per nome. */
+export const takeRow = (page, name) => page.locator('.hs-take').filter({ has: page.getByText(name, { exact: true }) });
+/** Un comando del menu «⋯» di una take (Context, Trim, Rename, Save, Delete): apre il menu, se è chiuso, e restituisce il comando. */
+export async function takeItem(take, part) {
+  const item = take.locator(`.hs-take-menu [id^=hsTake${part}-]`);
+  if (!(await item.isVisible())) await take.locator('.hs-take-menu > summary').click();
+  await expect(item).toBeVisible();
+  return item;
+}
+/** Cambia il nome di una take; key conferma (Enter, Tab) o annulla (Escape). */
+export async function renameTake(take, name, key = 'Enter') {
+  await (await takeItem(take, 'Rename')).click();
+  const field = take.page().locator('#hsTakeField');
+  await field.fill(name);
+  await field.press(key);
+  await expect(field).toHaveCount(0);
+}
+
 /**
  * Applica una forma del volume nel tempo alla clip selezionata (dal 07/12/2026 le entrate e
  * uscite graduali sono forme della curva: punti ordinari, non dissolvenze parametriche).

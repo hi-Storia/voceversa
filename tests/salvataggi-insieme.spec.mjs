@@ -11,7 +11,7 @@
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { openApp, projectLoaded, selectDocByTitle, deleteDoc, deleteAll, download, recordNotices, notices } from './helpers.mjs';
-import { openDemo, openBrano, openPanel, view, importVoice, exportMenu, studioState, withoutDoc } from './studio-helpers.mjs';
+import { openDemo, openBrano, openPanel, view, importVoice, exportMenu, studioState, withoutDoc, takeRow, takeItem } from './studio-helpers.mjs';
 import { clickAfter } from './cupolotta.mjs';
 import { toneWav } from './audio-fixtures.mjs';
 import { gates, hold, release, held } from './gates.mjs';
@@ -339,7 +339,7 @@ async function dropCue(page) {
   await (await openBrano(page, 1)).locator('.hs-cue .hs-danger').first().click();
 }
 async function dropTake(page, name) {
-  await page.locator(`.hs-take button[aria-label^="Elimina la take ${name}"]`).click();
+  await (await takeItem(takeRow(page, name), 'Delete')).click();
   await page.locator('#confirmOk').click();
 }
 const bringSlow = async (page, name) => { // una voce per il brano A, che non si riuscirà a scrivere (fail)

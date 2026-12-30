@@ -98,6 +98,24 @@ test('si legge con che cosa si registra e da dove ci si riascolta: a riposo, in 
   expect(prefs).not.toMatch(/Samson|JBL/);
 });
 
+test('dove c’è poco posto resta il nome: la parola «Microfono», che il segno dice già, gli lascia il suo', async ({ page }) => {
+  await start(page, plugged(LAPTOP));
+  await page.setViewportSize({ width: 1366, height: 768 });
+  /** Di ognuno: se si legge la parola, e quanta parte del nome. */
+  const read = () => page.evaluate(ids => ids.map(id => {
+    const d = document.querySelector(id), [all, word, name] = ['.hs-dev-name', '.hs-dev-kind', 'b'].map(s => d.querySelector(s)), end = all.getBoundingClientRect().bottom;
+    return { word: word.getBoundingClientRect().top < end, name: name.getBoundingClientRect().top < end ? name.clientWidth / name.scrollWidth : 0 };
+  }), [MIC, OUT]);
+  const whole = [{ word: true, name: 1 }, { word: true, name: 1 }];
+  await expect.poll(read).toEqual(whole);
+  await page.locator('#hsDiaryBtn').click(); // il Diario accanto: la barra si stringe
+  await expect.poll(async () => (await read()).some(d => d.word)).toBe(false);
+  for (const d of await read()) expect(d.name).toBeGreaterThan(0.85);
+  await expect(page.locator(MIC + ' > summary')).toHaveAccessibleName(/^Microfono/);
+  await page.locator('#hsDiaryBtn').click();
+  await expect.poll(read).toEqual(whole);
+});
+
 test('elenco dei microfoni: sente solo quello scelto, finché è aperto; Esc lo chiude e non lascia la Registrazione', async ({ page }) => {
   await start(page);
   await page.locator(MIC + ' > summary').focus();
@@ -172,7 +190,8 @@ test('uscita scelta: vale per take, composizione e suoni, e riaprendo la pagina 
   // «Segui il computer» torna a quella del computer, anche per ciò che è già pronto a suonare.
   await view(page, 'registrazione');
   await page.locator('.hs-rec-item').first().click(); // il brano che ha una take, con il suo lettore
-  await expect(page.locator('.hs-take audio')).toHaveCount(1);
+  await page.locator('.hs-take-play').click(); // il lettore c'è finché si ascolta
+  await expect.poll(() => last(page, 'suona')).toBe('suona da pc-out');
   await forget(page);
   await open(page, OUT);
   await choose(page, AUTO);
@@ -202,7 +221,7 @@ test('«Prova voce»: ci si riascolta dall’uscita scelta, si cambia ciò che n
   await page.keyboard.press('Enter');
   await expect(status(page)).toHaveText(/^Parla adesso: [1-4]…$/);
   await expect(page.locator(TRY)).toHaveText('Interrompi');
-  await expect.poll(() => page.locator('#hsMeter').evaluate(n => parseFloat(n.style.width) || 0)).toBeGreaterThan(0);
+  await expect.poll(() => page.locator('#hsMeter').evaluate(n => parseFloat(n.style.width) || 0), { intervals: [70] }).toBeGreaterThan(0); // il microfono finto suona a colpi di un secondo
   await expect(status(page)).toHaveText('Ora ti riascolti da Cuffie (JBL Tune 520BT)…', { timeout: 9_000 });
   expect(await streams(page)).toBe(0); // il microfono si chiude prima di riascoltarsi
   await expect(status(page)).toHaveText('Si sente bene?', { timeout: 9_000 });
@@ -404,7 +423,8 @@ test('con le uscite simulate da Chromium: il suono ci va davvero, senza errori',
   await choose(page, 'Fake Audio Output 2');
   const id = await option(page, 'Fake Audio Output 2').getAttribute('value');
   await page.keyboard.press('Escape');
-  await expect.poll(() => page.locator('.hs-take audio').evaluate(a => a.sinkId)).toBe(id);
+  await page.locator('.hs-take-play').click();
+  await expect.poll(() => page.evaluate(() => { const { el } = window.HSW.studioApi.state.takeAudio; return [el.sinkId, el.currentTime > 0]; })).toEqual([id, true]);
   await view(page, 'montaggio');
   await page.locator('#hsPlayBtn').click();
   await expect.poll(() => page.evaluate(() => window.__ctx && [window.__ctx.sinkId, window.__ctx.state])).toEqual([id, 'running']);

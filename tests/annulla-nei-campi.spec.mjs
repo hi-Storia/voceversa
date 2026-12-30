@@ -4,7 +4,7 @@
 // cambiato documento, dal titolo di prima a quello nuovo.
 import { test, expect } from '@playwright/test';
 import { openApp, openSettings, editor } from './helpers.mjs';
-import { demoWithVoices, view, exportMenu } from './studio-helpers.mjs';
+import { demoWithVoices, view, exportMenu, takeItem } from './studio-helpers.mjs';
 import { addCue, form, save } from './cupolotta.mjs';
 import { openNotes, noteForm } from './appunti-doc.mjs';
 
@@ -116,7 +116,8 @@ test('nella Registrazione e nel Montaggio Annulla e Ripeti non cambiano il testo
   await view(page, 'registrazione');
   await nothing(page, 'Registrazione');
   await nothing(page, 'casella della Registrazione', page.locator('#hsCountdown'));
-  await corrects(page, 'nome di una voce', page.locator('.hs-take-name').first());
+  await (await takeItem(page.locator('.hs-take').first(), 'Rename')).click();
+  await corrects(page, 'nome di una voce', page.locator('#hsTakeField'));
 
   await view(page, 'montaggio');
   await page.locator('.hs-clip[data-clip^="c-"]').first().click({ position: { x: 12, y: 10 } });

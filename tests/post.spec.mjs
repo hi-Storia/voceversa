@@ -3,7 +3,7 @@
 // varianti: livelli diversi, ronzio, rumore, picchi.
 import { test, expect } from '@playwright/test';
 import { openApp } from './helpers.mjs';
-import { openDemo, openBrano, view, timeline, studioState, exportAudio, openPanel, menuItem } from './studio-helpers.mjs';
+import { openDemo, openBrano, view, timeline, studioState, exportAudio, openPanel, menuItem, takeItem } from './studio-helpers.mjs';
 import { variant, toWav } from './voice-fixtures.mjs';
 import { readWav, toneLevel, rms } from './audio-fixtures.mjs';
 import { integratedLoudness, truePeakLinear, toDb } from '../custom/studio/loudness.js';
@@ -214,9 +214,11 @@ test('togli i silenzi ai bordi: proposta dopo la ripresa, non distruttiva, ripri
   await page.locator('.hs-rec-item').nth(0).click();
   const take = (await studioState(page)).project.takes[0];
   expect(take.analysis.lead).toBeGreaterThan(1.5);
-  await expect(page.locator('.hs-take-trim')).toContainText("all'inizio");
+  const trim = () => takeItem(page.locator('.hs-take'), 'Trim');
+  await expect(await trim()).toContainText("all'inizio");
   const before = (await timeline(page)).clips.find(c => c.id === 'v-bdemoa');
-  await page.locator('[data-trim=apply]').click();
+  await (await trim()).click();
+  await expect(page.locator('.hs-take-trim')).toHaveText('Silenzi tolti nel montaggio');
   const e = (await studioState(page)).project.edits['v-bdemoa'];
   expect(e.take).toBe(take.id);
   expect(e.trimIn).toBeCloseTo(take.analysis.lead - 0.25, 2);
@@ -224,7 +226,8 @@ test('togli i silenzi ai bordi: proposta dopo la ripresa, non distruttiva, ripri
   expect(after.start).toBeCloseTo(before.start, 3); // la lettura parte all'inizio del brano
   expect(before.duration - after.duration).toBeCloseTo(e.trimIn + e.trimOut, 2);
   expect(after.offset).toBeCloseTo(e.trimIn, 3); // la sorgente è intatta: si salta solo l'inizio
-  await page.locator('[data-trim=restore]').click();
+  await expect(await trim()).toHaveAttribute('data-trim', 'restore');
+  await (await trim()).click();
   expect((await studioState(page)).project.edits['v-bdemoa']).toBeUndefined();
   expect((await timeline(page)).clips.find(c => c.id === 'v-bdemoa').duration).toBeCloseTo(before.duration, 3);
 });

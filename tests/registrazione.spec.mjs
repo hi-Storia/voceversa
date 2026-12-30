@@ -32,7 +32,7 @@ for (const vp of [{ width: 1366, height: 768 }, { width: 1024, height: 600 }, { 
     // Registra, brano precedente e successivo: visibili senza scorrere, e anche in fondo.
     for (const pos of [0, 'end', 0]) {
       await scrollRec(page, pos);
-      for (const sel of ['#hsRecBtn', '#hsPrevBrano', '#hsNextBrano', '#hsTimer', '.hs-meter']) expect(await inView(page, sel), `${sel} (${pos})`).toBe(true);
+      for (const sel of ['#hsRecBtn', '#hsPrevBrano', '#hsNextBrano', '#hsCountdown', '#hsConsecutive', '#hsImportBtn']) expect(await inView(page, sel), `${sel} (${pos})`).toBe(true);
     }
     // Elenco richiuso: resta una colonna di lettere; il brano non cambia; la scelta resta.
     await page.locator('#hsSideToggle').click();
@@ -61,7 +61,7 @@ for (const vp of [{ width: 1366, height: 768 }, { width: 1024, height: 600 }, { 
     // La posizione di lettura resta (fin dove la nuova impaginazione lo consente).
     const [top, max] = await page.evaluate(() => { const v = document.querySelector('#hsRecord'); return [v.scrollTop, v.scrollHeight - v.clientHeight]; });
     expect(top).toBe(Math.min(120, max));
-    for (const sel of ['#hsRecBtn', '#hsPrevBrano', '#hsNextBrano', '#hsTimer', '#hsRecWhere']) expect(await inView(page, sel), sel).toBe(true);
+    for (const sel of ['#hsRecBtn', '#hsPrevBrano', '#hsNextBrano', '.hs-meter', '#hsRecWhere']) expect(await inView(page, sel), sel).toBe(true);
     await expect(page.locator('#hsRecWhere')).toContainText('2/7');
     // Nella concentrazione si cambia brano; l'elenco si può aprire.
     await page.locator('#hsNextBrano').click();

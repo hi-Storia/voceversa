@@ -77,6 +77,8 @@ export function h(tag, attrs = {}, ...kids) {
   return e;
 }
 export const fmtTime = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`; };
+/** Minuti e secondi, senza decimi: 0:07. */
+export const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 export const fmtDb = v => (v > 0 ? `${(20 * Math.log10(v)).toFixed(1)} dB` : '−∞ dB');
 /**
  * Dove si è, se ci si muove con la tastiera: chiusa una finestra si riparte da lì. Chi usa il mouse non lo cerca; e con il fuoco sul

@@ -49,7 +49,7 @@ async function sha256(data) {
   const h = await crypto.subtle.digest('SHA-256', buf);
   return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
-const extOf = mime => EXT[(mime || '').split(';')[0]] || 'bin';
+export const extOf = mime => EXT[(mime || '').split(';')[0]] || 'bin';
 
 /**
  * @param doc       { id, title, content }

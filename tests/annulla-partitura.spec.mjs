@@ -5,7 +5,7 @@
 // Il nome finisce in «partitura» perché il progetto dist della configurazione lo raccolga.
 import { test, expect } from '@playwright/test';
 import { openApp } from './helpers.mjs';
-import { openDemo, importVoice, view, studioState, studioReady, timeline, openPanel, openBrano, menuItem } from './studio-helpers.mjs';
+import { openDemo, importVoice, view, studioState, studioReady, timeline, openPanel, openBrano, menuItem, takeRow, takeItem } from './studio-helpers.mjs';
 import { clickBefore, addCue, form, save } from './cupolotta.mjs';
 import { toneWav } from './audio-fixtures.mjs';
 
@@ -145,7 +145,7 @@ test('Montaggio: Ctrl+Z tiene i silenzi tolti in Registrazione e il suono scelto
   expect((await state()).edits).toEqual({});
 
   await view(page, 'registrazione');
-  await page.locator('[data-trim=apply]').click();
+  await (await takeItem(page.locator('.hs-take'), 'Trim')).click();
   await saved(page);
   const cut = (await state()).edits[voice];
   expect(cut).toEqual({ take: expect.any(String), trimIn: expect.closeTo(0.95, 1), trimOut: expect.any(Number) });
@@ -533,7 +533,7 @@ const takeStates = page => page.locator('.hs-take-state').allInnerTexts();
 async function deleteTake(page, name) {
   await view(page, 'registrazione');
   await page.locator('.hs-rec-item').first().click();
-  await page.locator(`.hs-take button[aria-label="Elimina la take ${name}"]`).click();
+  await (await takeItem(takeRow(page, name), 'Delete')).click();
   await page.locator('#confirmOk').click();
   await expect(page.locator('#hsRecStatus')).toContainText('Take eliminata');
   await view(page, 'scrittura');
@@ -571,7 +571,7 @@ test('materiali spostati in un altro brano, take scelta dopo: Annulla dà a ogni
   expect(await chosen(page)).toEqual({ bdemoa: 'sua' });
   await view(page, 'registrazione');
   await page.locator('.hs-rec-item').first().click();
-  await page.locator('.hs-take', { has: page.locator('[aria-label="Elimina la take seconda"]') }).locator('input[type=radio]').check();
+  await takeRow(page, 'seconda').locator('input[type=radio]').check();
   await saved(page);
   await view(page, 'scrittura');
   for (const again of [false, true]) {

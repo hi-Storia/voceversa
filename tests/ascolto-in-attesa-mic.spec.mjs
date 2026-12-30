@@ -4,7 +4,7 @@
 // (gates.mjs). Gesti reali; si contano i suoni che si sentono davvero.
 import { test, expect } from '@playwright/test';
 import { openApp, projectLoaded, selectDocByTitle } from './helpers.mjs';
-import { openDemo, view, importVoice } from './studio-helpers.mjs';
+import { openDemo, view, importVoice, takeItem } from './studio-helpers.mjs';
 import { gates, hold, release, held } from './gates.mjs';
 
 test.describe.configure({ timeout: 90_000 });
@@ -44,13 +44,14 @@ const sounding = page => page.evaluate(() => window.__sounding.size);
 const starts = page => page.evaluate(() => window.__starts.length);
 const slowRead = page => page.evaluate(() => { window.__slowRead = true; window.__reading = false; });
 const record = page => page.locator('.hs-rec-item').first().click();
+const inContext = async page => (await takeItem(page.locator('.hs-take').first(), 'Context')).click();
 
 // Che cosa fa aspettare un ascolto (slow, da adesso; waits, quando sta aspettando; go, può finire) e come lo si chiede.
 const BUFFERS = { slow: page => hold(page, 'decode'), waits: page => expect.poll(() => held(page, 'decode')).toBeGreaterThan(0), go: page => release(page, 'decode') };
 const FILE = { slow: slowRead, waits: page => page.waitForFunction(() => window.__reading), go: page => page.evaluate(() => { window.__slowRead = false; }) };
 const LISTENS = {
   'del Montaggio': { ...BUFFERS, open: page => view(page, 'montaggio'), press: page => page.locator('#hsPlayBtn').click() },
-  'di una take nel suo contesto': { ...BUFFERS, open: async page => { await view(page, 'registrazione'); await record(page); }, press: page => page.locator('.hs-in-context').first().click() },
+  'di una take nel suo contesto': { ...BUFFERS, open: async page => { await view(page, 'registrazione'); await record(page); }, press: inContext },
   'dell’ultima take': { ...FILE, open: async page => { await view(page, 'registrazione'); await record(page); }, press: page => page.locator('#hsPlayLast').click() },
   'di una take del Diario': {
     ...FILE,
@@ -176,7 +177,7 @@ test('si prepara un ascolto, e intanto si comincia a registrare: non parte sopra
   await hold(page, 'decode');
   await view(page, 'registrazione');
   await record(page);
-  await page.locator('.hs-in-context').first().click();
+  await inContext(page);
   await BUFFERS.waits(page);
   await page.locator('#hsRecBtn').click();
   await page.waitForFunction(() => window.HSW.studioApi.state.recorder);

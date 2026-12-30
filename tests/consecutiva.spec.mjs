@@ -7,7 +7,7 @@
 // microfono fisico né l'ascolto (vedi docs/studio/SVILUPPO.md).
 import { test, expect } from '@playwright/test';
 import { openApp, download } from './helpers.mjs';
-import { view, studioState, importVoice, exportMenu } from './studio-helpers.mjs';
+import { view, studioState, importVoice, exportMenu, takeItem } from './studio-helpers.mjs';
 import { cupolotta } from './cupolotta.mjs';
 
 test.describe.configure({ timeout: 120_000 });
@@ -315,7 +315,7 @@ test('scorciatoie a take singola: brani, R, pausa, Esc, campi di testo, ascolto,
   await expect(page.locator('#hsRecNote')).toContainText('La registrazione continua');
   await page.keyboard.press('Space');
   await page.keyboard.press('ArrowRight'); // a take singola → non cambia brano registrando
-  await expect(page.locator('#hsRecNote')).toContainText('registrazione consecutiva');
+  await expect(page.locator('#hsRecNote')).toContainText('serve «Brani di seguito»');
   await expect(kicker(page)).toContainText('Brano A');
   await page.waitForTimeout(700);
   await page.keyboard.press('Shift+Space');
@@ -325,9 +325,9 @@ test('scorciatoie a take singola: brani, R, pausa, Esc, campi di testo, ascolto,
   expect(st.project.takes[0].duration).toBeGreaterThan(1.2);
   expect(st.project.takes[0].duration).toBeLessThan(2.4); // la pausa (0,8 s) è esclusa
   // Nel nome della take i tasti sono del campo.
-  await page.locator('.hs-take-name').click();
+  await (await takeItem(page.locator('.hs-take'), 'Rename')).click();
   await page.keyboard.type('Ripresa r 1');
-  await expect(page.locator('.hs-take-name')).toHaveValue('Ripresa r 1');
+  await expect(page.locator('#hsTakeField')).toHaveValue('Ripresa r 1');
   await expect(page.locator('#hsRecBtn')).toContainText('Registra');
   await expect(page.locator('#hsRecBtn')).not.toContainText('Ferma');
   // Spazio: ascolto dell'ultima take e pausa.

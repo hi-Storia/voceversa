@@ -9,7 +9,7 @@ import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import JSZip from 'jszip';
 import { openApp, newDoc, editor, projectLoaded, selectDocByTitle, deleteDoc, download, recordNotices, notices } from './helpers.mjs';
-import { openDemo, openBrano, openPanel, view, importVoice, exportMenu, idbCount } from './studio-helpers.mjs';
+import { openDemo, openBrano, openPanel, view, importVoice, exportMenu, idbCount, takeItem } from './studio-helpers.mjs';
 import { addCue, clickAfter, form, pick, save } from './cupolotta.mjs';
 import { toneWav } from './audio-fixtures.mjs';
 import { gates, hold, release, held, reading } from './gates.mjs';
@@ -102,7 +102,7 @@ async function tryRemove(page) {
  * quanti ne ha azionati.
  */
 const touch = (page, panel) => page.evaluate(async sel => {
-  const skip = '#hsRecBtn, #hsTryVoice, #hsImportBtn, #hsMissImport, #hsExportAudio, #hsDemoBtn, #hsDemo2Btn, [id*=Play], [id*=Listen], .hs-in-context, [data-diary]';
+  const skip = '#hsRecBtn, #hsTryVoice, #hsImportBtn, #hsMissImport, #hsExportAudio, #hsDemoBtn, #hsDemo2Btn, [id*=Play], [id*=Listen], [id^=hsTakeContext], [id^=hsTakeSave], [data-diary]';
   const tick = () => new Promise(go => setTimeout(go, 0));
   const confirm = async () => {
     await tick();
@@ -207,9 +207,8 @@ for (const [name, v, panel, prepare] of [
       await page.locator('#hsImportAudio').setInputFiles({ name: `calma-${n}.wav`, mimeType: 'audio/wav', buffer: quiet });
       await expect(page.locator('.hs-take')).toHaveCount(n);
     }
-    await page.locator('[data-trim=apply]').first().click();
-    await expect(page.locator('[data-trim=restore]')).toBeVisible();
-    await expect(page.locator('[data-trim=apply]')).toBeVisible();
+    await (await takeItem(page.locator('.hs-take').nth(1), 'Trim')).click();
+    for (const kind of ['restore', 'apply']) await expect(page.locator(`[data-trim=${kind}]`)).toHaveCount(1);
   }],
   ['Montaggio', 'montaggio', '#hsMix', async page => { await openPanel(page, 'hsPost'); }],
   ['Montaggio, con una clip scelta', 'montaggio', '#hsMix', async page => {
@@ -358,7 +357,7 @@ test('domande sui brani e sulle take rimaste aperte: si chiudono con il loro doc
     ['Elimina la take', '#confirmModal', async () => {
       await view(page, 'registrazione');
       await page.locator('.hs-rec-item').first().click();
-      await page.locator('.hs-take [title="Elimina la take"]').click();
+      await (await takeItem(page.locator('.hs-take'), 'Delete')).click();
     }],
     ['Ripristina la composizione', '#confirmModal', async () => {
       await view(page, 'montaggio');
@@ -465,7 +464,7 @@ test('un numero del Montaggio o il nome di una take scritti a metà, e il docume
 
   await view(page, 'registrazione');
   await page.locator('.hs-rec-item').first().click();
-  await page.locator('.hs-take-name').click();
+  await (await takeItem(page.locator('.hs-take'), 'Rename')).click();
   await page.keyboard.press('Control+a');
   await page.keyboard.type('Prova lenta');
   await page.keyboard.press('Control+n');

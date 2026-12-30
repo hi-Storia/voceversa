@@ -6,7 +6,7 @@
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { openApp, download } from './helpers.mjs';
-import { openDemo, demoWithVoices, importVoice, view, studioState, timeline, exportMenu } from './studio-helpers.mjs';
+import { openDemo, demoWithVoices, importVoice, view, studioState, timeline, exportMenu, takeRow, takeItem, renameTake } from './studio-helpers.mjs';
 import { clickBefore, addCue, form, save } from './cupolotta.mjs';
 import { toneWav } from './audio-fixtures.mjs';
 
@@ -113,7 +113,7 @@ test('registrazione eliminata per sempre prima di annullare: non torna senza il 
   await clear(page); // le registrazioni restano, fra i materiali senza brano
   await relinkA(page);
   await view(page, 'registrazione');
-  await page.locator('.hs-take button[aria-label^="Elimina la take"]').first().click();
+  await (await takeItem(takeRow(page, 'prima'), 'Delete')).click();
   await page.locator('#confirmOk').click();
   await expect(page.locator('#hsRecStatus')).toContainText('Take eliminata');
   await view(page, 'scrittura');
@@ -152,9 +152,8 @@ test('take scelta, nome, silenzi, suoni e volumi cambiati dopo restano; torna il
   await view(page, 'registrazione');
   const second = page.locator('.hs-take').nth(1);
   await second.locator('input[type=radio]').check();
-  await second.locator('.hs-take-name').fill('Quella buona');
-  await second.locator('.hs-take-name').press('Enter');
-  await page.locator('[data-trim=apply]').click();
+  await renameTake(second, 'Quella buona');
+  await (await takeItem(second, 'Trim')).click();
   await view(page, 'montaggio');
   await addSound(page, 'vento');
   await page.locator('.hs-missing').click();

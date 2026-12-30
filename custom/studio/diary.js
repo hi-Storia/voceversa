@@ -33,7 +33,7 @@ import { uiText } from './i18n.js';
 //   - il diario non entra nel testo, nella Partitura, nella composizione né
 //     nell'audio esportato.
 
-import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, unread, unreadBox, inTurn, writeProject } from './shared.js';
+import { S, HSW, $, h, core, sicon, icon, M, A, store, hooks, resolve, compose, fetchBytes, stopPlayback, stopPreview, ready, unread, unreadBox, inTurn, writeProject, clock } from './shared.js';
 import { selection, excerpt } from './score.js';
 import { recPrefs, stopTakeAudio } from './record.js';
 import { stopMonitor } from './devices.js';
@@ -77,7 +77,6 @@ const list = () => (S.project && S.project.diary) || [];
 /** In ordine di tempo, dalla prima. */
 const chronological = () => list().map((e, i) => ({ e, i, t: Date.parse(e.createdAt) || 0 })).sort((a, b) => a.t - b.t || a.i - b.i).map(x => x.e);
 const num = (v, d = 1) => (+v || 0).toFixed(d).replace('.', uiText(','));
-const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const when = iso => { const d = new Date(iso); return isNaN(d) ? uiText('data non disponibile') : d.toLocaleString(uiText('it-IT'), { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
 const entriesLabel = n => (n === 1 ? uiText('1 traccia') : uiText`${n} tracce`);
 export const diaryCount = p => ((p && p.diary) || []).length;

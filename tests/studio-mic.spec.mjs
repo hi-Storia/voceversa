@@ -4,7 +4,7 @@
 // con un microfono fisico (vedi docs/studio/SVILUPPO.md).
 import { test, expect } from '@playwright/test';
 import { openApp, selectDocByTitle } from './helpers.mjs';
-import { openDemo, view, studioState } from './studio-helpers.mjs';
+import { openDemo, view, studioState, takeItem, renameTake } from './studio-helpers.mjs';
 
 const streams = page => page.evaluate(() => window.HSW.studioApi.activeStreams());
 
@@ -30,7 +30,8 @@ test('registrazione dal microfono simulato, stop, riascolto e nuova take', async
     expect(t.source).toBe('microfono'); expect(t.duration).toBeGreaterThan(1.0); expect(t.duration).toBeLessThan(3.0);
     expect(t.level.peak).toBeGreaterThan(0); // livello analizzato sulla registrazione
   }
-  await expect(page.locator('.hs-take audio').first()).toHaveAttribute('src', /^blob:/);
+  await page.locator('.hs-take-play').first().click();
+  await expect.poll(() => page.evaluate(() => { const { el } = window.HSW.studioApi.state.takeAudio || {}; return !!el && !el.paused && el.currentTime > 0 && el.src.startsWith('blob:'); })).toBe(true);
 });
 
 test('elenco dei microfoni: aprendolo si vede se quello scelto sente, e cambiando ambiente il microfono si rilascia', async ({ page }) => {
@@ -60,11 +61,10 @@ test('rinomina ed eliminazione esplicita delle take', async ({ page }) => {
     await page.locator('#hsRecBtn').click();
     await expect(page.locator('.hs-take')).toHaveCount(i + 1);
   }
-  await page.locator('.hs-take-name').first().fill('Prima lettura');
-  await page.locator('.hs-take-name').first().press('Tab');
+  await renameTake(page.locator('.hs-take').first(), 'Prima lettura', 'Tab');
   await expect.poll(async () => (await studioState(page)).project.takes[0].name).toBe('Prima lettura');
   const chosen = (await studioState(page)).project.selectedTakes.bdemoa;
-  await page.locator('.hs-take').first().locator('button[title="Elimina la take"]').click();
+  await (await takeItem(page.locator('.hs-take').first(), 'Delete')).click();
   await expect(page.locator('#confirmMessage')).toContainText('Prima lettura');
   await page.locator('#confirmOk').click();
   await expect(page.locator('.hs-take')).toHaveCount(1);
@@ -83,7 +83,7 @@ test('ascolto della take nel contesto della composizione', async ({ page }) => {
   await page.waitForTimeout(900);
   await page.locator('#hsRecBtn').click();
   await expect(page.locator('.hs-take')).toHaveCount(1);
-  await page.locator('.hs-in-context').click();
+  await (await takeItem(page.locator('.hs-take'), 'Context')).click();
   await expect(page.locator('#hsRecStatus')).toContainText('Ascolto nel contesto');
   expect(await page.evaluate(() => !!window.HSW.studioApi.state.player)).toBe(true);
 });
