@@ -6,7 +6,8 @@ export const theme = (page, name) => page.evaluate(async name => {
   await Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {})));
 }, name);
 
-/** I testi che si leggono male, compresi quelli nei campi. except: ciò che ha un colore suo, da non guardare. */
+/** I testi che si leggono male, compresi quelli nei campi. except: ciò che ha un colore suo, da non guardare.
+ * Un cursore non mostra il suo valore: su Linux il browser gli dà un grigio, ma non c'è niente da leggere. */
 export const faint = (box, except = null) => box.evaluate((root, except) => {
   const numbers = color => color.match(/[\d.]+/g).map(Number);
   const light = color => numbers(color).slice(0, 3).map(v => v / 255).map(v => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
@@ -19,6 +20,6 @@ export const faint = (box, except = null) => box.evaluate((root, except) => {
   };
   const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   while (texts.nextNode()) check(texts.currentNode.textContent, texts.currentNode.parentElement);
-  for (const e of root.querySelectorAll('input:not([type=checkbox], [type=radio], [type=file]), textarea')) check(e.value || e.placeholder, e, e.value ? null : '::placeholder');
+  for (const e of root.querySelectorAll('input:not([type=checkbox], [type=radio], [type=file], [type=range]), textarea')) check(e.value || e.placeholder, e, e.value ? null : '::placeholder');
   return found;
 }, except);

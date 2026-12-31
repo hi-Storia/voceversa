@@ -12,7 +12,9 @@ on:
 jobs:
   build-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Tutta la suite richiede circa 35 minuti (877 prove, dicembre 2026). Il limite
+    # lascia spazio a prove nuove e ferma comunque un controllo rimasto bloccato.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
